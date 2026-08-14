@@ -28,13 +28,13 @@ After updating `GenerateShelfTags.bas`, import it again (or paste over the old m
 
 1. **Tools > Macros > Run** (or Macro Manager) and run **GenerateShelfTags**.
 2. Pick the weekly `.xlsx`.
-3. The macro creates two new Letter documents and **draws** each tag (red price bar, R$, integer, cents, description lines).
+3. The macro creates two new Letter documents and **draws** each tag (red price bar, integer, cents, description lines — matching `tags.cdr`: Calibri Bold, no `R$`, no underlines).
 4. It saves `example-frente.cdr` and `example-verso.cdr` next to the workbook.
 5. A message box reports tag counts.
 
 Copy department groups from those files into the live layout by hand. Print grid and cut marks are out of scope for this version.
 
-The drawn look is close to `tags.cdr` (not pixel-perfect). Fonts, sizes, and red can be tweaked in the constants / `DrawShelfTag`.
+Fonts, sizes, and bar widths live in the constants at the top of `GenerateShelfTags.bas` / `DrawShelfTag`. After changing the `.bas`, re-import it into the GMS.
 
 ## Requirements
 

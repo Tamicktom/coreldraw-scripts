@@ -3,20 +3,38 @@ Option Explicit
 
 ' Generate supermarket shelf tags from a weekly Excel list.
 ' Draws tags (red price bar + description lines) into two new documents (frente / verso).
+' Geometry and type sizes follow tags.cdr (see tags-cdr-analysis.md). Document units are inches.
 
 Private Const MARGIN_IN As Double = 0.4
 Private Const TAG_GAP_IN As Double = 0.25
 Private Const SEP_GAP_IN As Double = 0.15
 Private Const PAGE_W_IN As Double = 8.5
 Private Const PAGE_H_IN As Double = 11#
-Private Const WRAP_MIN As Long = 16
-Private Const WRAP_MAX As Long = 22
+Private Const WRAP_MIN As Long = 12
+Private Const WRAP_MAX As Long = 16
 Private Const PROMO_LEN As Long = 40
-Private Const TAG_W_IN As Double = 2.35
-Private Const TAG_H_IN As Double = 1.52
-Private Const BAR_H_IN As Double = 0.78
-Private Const DESC_H_IN As Double = 0.74
-Private Const LINE_W_IN As Double = 2.35
+
+' Tag envelope: 22.33 mm tall. Width is max(bar, description).
+Private Const TAG_H_IN As Double = 0.878740157480315     ' 22.33 mm
+Private Const PAD_TOP_IN As Double = 0.0366141732283465  ' 0.93 mm above bar
+Private Const BAR_H_IN As Double = 0.439370078740157     ' 11.16 mm
+Private Const GAP_BAR_DESC_IN As Double = 0.0925196850393701 ' 2.35 mm
+Private Const DESC_H_IN As Double = 0.310629921259843    ' 7.89 mm
+Private Const DESC_W_IN As Double = 0.943307086614173    ' 23.96 mm
+Private Const DESC_BIAS_IN As Double = 0.031496062992126 ' 0.8 mm left of bar center
+Private Const BAR_W_1_IN As Double = 0.712204724409449   ' 18.09 mm
+Private Const BAR_W_2_IN As Double = 1.02677165354331    ' 26.08 mm
+Private Const BAR_W_3_IN As Double = 1.38346456692913    ' 35.14 mm
+Private Const BAR_CORNER_IN As Double = 0.0590551181102362 ' ~1.5 mm
+Private Const LINE_H_IN As Double = 0.0783464566929134   ' 1.99 mm
+Private Const LINE_GAP_12_IN As Double = 0.0322834645669291 ' 0.82 mm
+Private Const LINE_GAP_23_IN As Double = 0.0433070866141732 ' 1.10 mm
+Private Const CENTS_INSET_IN As Double = 0.00118110236220472 ' 0.03 mm
+
+Private Const FONT_NAME As String = "Calibri"
+Private Const PRICE_PT As Double = 48.36
+Private Const CENTS_PT As Double = 22.12
+Private Const DESC_PT As Double = 8.85
 
 Private mWarnings As Collection
 Private mMissingChildLogged As Boolean
@@ -491,6 +509,7 @@ Private Function FillDocument(destDoc As Document, products As Collection, ByVal
     Dim line3 As String
     Dim skipped As Long
     Dim firstOnPage As Boolean
+    Dim tagW As Double
 
     destDoc.Activate
     destDoc.Unit = cdrInch
@@ -537,7 +556,8 @@ Private Function FillDocument(destDoc As Document, products As Collection, ByVal
             firstOnPage = False
         End If
 
-        If x > MARGIN_IN And (x + TAG_W_IN) > (pageW - MARGIN_IN) Then
+        tagW = TagOuterWidthIn(digits)
+        If x > MARGIN_IN And (x + tagW) > (pageW - MARGIN_IN) Then
             x = MARGIN_IN
             rowTop = rowTop - rowMaxH - TAG_GAP_IN
             rowMaxH = 0
@@ -560,7 +580,7 @@ Private Function FillDocument(destDoc As Document, products As Collection, ByVal
             GoTo NextProduct
         End If
 
-        x = x + TAG_W_IN + TAG_GAP_IN
+        x = x + tagW + TAG_GAP_IN
         If TAG_H_IN > rowMaxH Then rowMaxH = TAG_H_IN
         tagCount = tagCount + 1
 
@@ -568,6 +588,32 @@ NextProduct:
     Next item
 
     FillDocument = skipped
+End Function
+
+Private Function BarWidthIn(ByVal digits As Long) As Double
+    Select Case digits
+        Case 1
+            BarWidthIn = BAR_W_1_IN
+        Case 2
+            BarWidthIn = BAR_W_2_IN
+        Case Else
+            BarWidthIn = BAR_W_3_IN
+    End Select
+End Function
+
+Private Function TagOuterWidthIn(ByVal digits As Long) As Double
+    Dim barW As Double
+    Dim descLeft As Double
+    Dim tagLeft As Double
+    Dim tagRight As Double
+
+    barW = BarWidthIn(digits)
+    descLeft = (barW - DESC_W_IN) / 2# - DESC_BIAS_IN
+    tagLeft = descLeft
+    If tagLeft > 0 Then tagLeft = 0
+    tagRight = barW
+    If descLeft + DESC_W_IN > tagRight Then tagRight = descLeft + DESC_W_IN
+    TagOuterWidthIn = tagRight - tagLeft
 End Function
 
 Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As Double, ByVal intText As String, ByVal centsText As String, ByVal line1 As String, ByVal line2 As String, ByVal line3 As String) As Shape
@@ -578,39 +624,34 @@ Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As
     Dim barBottom As Double
     Dim barTop As Double
     Dim bar As Shape
-    Dim rs As Shape
     Dim price As Shape
     Dim cents As Shape
-    Dim ln As Shape
     Dim desc As Shape
-    Dim priceSize As Double
+    Dim descLeft As Double
+    Dim descCenter As Double
+    Dim envLeft As Double
     Dim i As Long
-    Dim lineY As Double
     Dim txt As String
+    Dim lineBottom As Double
 
     destDoc.Activate
     destDoc.Unit = cdrInch
     Set lyr = destDoc.ActiveLayer
     Set parts = New Collection
 
-    Select Case Len(intText)
-        Case 1
-            barW = 1.15
-            priceSize = 40
-        Case 2
-            barW = 1.5
-            priceSize = 36
-        Case Else
-            barW = 1.9
-            priceSize = 32
-    End Select
+    barW = BarWidthIn(Len(intText))
+    descLeft = (barW - DESC_W_IN) / 2# - DESC_BIAS_IN
+    envLeft = descLeft
+    If envLeft > 0 Then envLeft = 0
+    barLeft = x - envLeft
+    descLeft = barLeft + (barW - DESC_W_IN) / 2# - DESC_BIAS_IN
+    descCenter = descLeft + DESC_W_IN / 2#
 
-    barLeft = x
-    barBottom = y + DESC_H_IN
+    barBottom = y + DESC_H_IN + GAP_BAR_DESC_IN
     barTop = barBottom + BAR_H_IN
 
     On Error Resume Next
-    Set bar = lyr.CreateRectangle(barLeft, barTop, barLeft + barW, barBottom, 0.06, 0.06, 0.06, 0.06)
+    Set bar = lyr.CreateRectangle(barLeft, barTop, barLeft + barW, barBottom, BAR_CORNER_IN, BAR_CORNER_IN, BAR_CORNER_IN, BAR_CORNER_IN)
     If bar Is Nothing Then Set bar = lyr.CreateRectangle(barLeft, barTop, barLeft + barW, barBottom)
     Err.Clear
     On Error GoTo 0
@@ -619,49 +660,78 @@ Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As
     NoOutline bar
     parts.Add bar
 
-    Set rs = lyr.CreateArtisticText(barLeft + 0.07, barBottom + 0.28, "R$")
-    StyleText rs, "Arial", 9, True
-    ApplyCmykFillText rs, 0, 0, 0, 0
-    NoOutline rs
-    parts.Add rs
-
-    Set price = lyr.CreateArtisticText(barLeft + 0.32, barBottom + 0.12, intText)
-    StyleText price, "Arial", priceSize, True
+    Set price = lyr.CreateArtisticText(barLeft, barBottom, intText)
+    StyleText price, FONT_NAME, PRICE_PT, True, cdrLeftAlignment
     ApplyCmykFillText price, 0, 0, 0, 0
     NoOutline price
+    NudgeShape price, barLeft - ShapeLeft(price), barBottom - ShapeBottom(price)
     parts.Add price
 
-    Set cents = lyr.CreateArtisticText(barLeft + barW - 0.42, barTop - 0.32, "," & centsText)
-    StyleText cents, "Arial", 14, True
+    Set cents = lyr.CreateArtisticText(barLeft, barBottom, "," & centsText)
+    StyleText cents, FONT_NAME, CENTS_PT, True, cdrRightAlignment
     ApplyCmykFillText cents, 0, 0, 0, 0
     NoOutline cents
+    NudgeShape cents, (barLeft + barW) - ShapeRight(cents), (barTop - CENTS_INSET_IN) - ShapeTop(cents)
     parts.Add cents
 
     For i = 1 To 3
-        lineY = y + 0.08 + (3 - i) * 0.22
-        Set ln = lyr.CreateLineSegment(x, lineY, x + LINE_W_IN, lineY)
-        NoFill ln
-        On Error Resume Next
-        ln.Outline.Width = 0.008
-        ln.Outline.Color.CMYKAssign 0, 0, 0, 100
-        Err.Clear
-        On Error GoTo 0
-        parts.Add ln
-
-        If i = 1 Then txt = line1
-        If i = 2 Then txt = line2
-        If i = 3 Then txt = line3
+        If i = 1 Then
+            txt = line1
+            lineBottom = y + LINE_H_IN + LINE_GAP_23_IN + LINE_H_IN + LINE_GAP_12_IN
+        ElseIf i = 2 Then
+            txt = line2
+            lineBottom = y + LINE_H_IN + LINE_GAP_23_IN
+        Else
+            txt = line3
+            lineBottom = y
+        End If
         If txt <> "" Then
-            Set desc = lyr.CreateArtisticText(x, lineY + 0.03, txt)
-            StyleText desc, "Arial", 8, False
+            Set desc = lyr.CreateArtisticText(descLeft, lineBottom, txt)
+            StyleText desc, FONT_NAME, DESC_PT, True, cdrCenterAlignment
             ApplyCmykFillText desc, 0, 0, 0, 100
             NoOutline desc
+            NudgeShape desc, descCenter - ((ShapeLeft(desc) + ShapeRight(desc)) / 2#), lineBottom - ShapeBottom(desc)
             parts.Add desc
         End If
     Next i
 
     Set DrawShelfTag = GroupParts(parts)
 End Function
+
+Private Function ShapeLeft(shp As Shape) As Double
+    On Error Resume Next
+    ShapeLeft = shp.LeftX
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+Private Function ShapeRight(shp As Shape) As Double
+    On Error Resume Next
+    ShapeRight = shp.RightX
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+Private Function ShapeTop(shp As Shape) As Double
+    On Error Resume Next
+    ShapeTop = shp.TopY
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+Private Function ShapeBottom(shp As Shape) As Double
+    On Error Resume Next
+    ShapeBottom = shp.BottomY
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+Private Sub NudgeShape(shp As Shape, ByVal dx As Double, ByVal dy As Double)
+    On Error Resume Next
+    shp.Move dx, dy
+    Err.Clear
+    On Error GoTo 0
+End Sub
 
 Private Function GroupParts(parts As Collection) As Shape
     Dim i As Long
@@ -703,11 +773,12 @@ Private Function MakeCmyk(ByVal cyan As Long, ByVal magenta As Long, ByVal yello
     Set MakeCmyk = col
 End Function
 
-Private Sub StyleText(shp As Shape, ByVal fontName As String, ByVal fontSize As Double, ByVal makeBold As Boolean)
+Private Sub StyleText(shp As Shape, ByVal fontName As String, ByVal fontSize As Double, ByVal makeBold As Boolean, Optional ByVal align As Long = 0)
     On Error Resume Next
     shp.Text.Story.Font = fontName
     shp.Text.Story.Size = fontSize
     shp.Text.Story.Bold = makeBold
+    shp.Text.Story.Alignment = align
     Err.Clear
     On Error GoTo 0
 End Sub
@@ -715,13 +786,6 @@ End Sub
 Private Sub NoOutline(shp As Shape)
     On Error Resume Next
     shp.Outline.SetNoOutline
-    Err.Clear
-    On Error GoTo 0
-End Sub
-
-Private Sub NoFill(shp As Shape)
-    On Error Resume Next
-    shp.Fill.ApplyNoFill
     Err.Clear
     On Error GoTo 0
 End Sub
