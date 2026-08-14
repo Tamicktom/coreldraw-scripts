@@ -21,7 +21,6 @@ Private Const BAR_H_IN As Double = 0.439370078740157     ' 11.16 mm
 Private Const GAP_BAR_DESC_IN As Double = 0.0925196850393701 ' 2.35 mm
 Private Const DESC_H_IN As Double = 0.310629921259843    ' 7.89 mm
 Private Const DESC_W_IN As Double = 0.943307086614173    ' 23.96 mm
-Private Const DESC_BIAS_IN As Double = 0.031496062992126 ' 0.8 mm left of bar center
 Private Const BAR_W_1_IN As Double = 0.712204724409449   ' 18.09 mm
 Private Const BAR_W_2_IN As Double = 1.02677165354331    ' 26.08 mm
 Private Const BAR_W_3_IN As Double = 1.38346456692913    ' 35.14 mm
@@ -608,7 +607,7 @@ Private Function TagOuterWidthIn(ByVal digits As Long) As Double
     Dim tagRight As Double
 
     barW = BarWidthIn(digits)
-    descLeft = (barW - DESC_W_IN) / 2# - DESC_BIAS_IN
+    descLeft = (barW - DESC_W_IN) / 2#
     tagLeft = descLeft
     If tagLeft > 0 Then tagLeft = 0
     tagRight = barW
@@ -640,12 +639,12 @@ Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As
     Set parts = New Collection
 
     barW = BarWidthIn(Len(intText))
-    descLeft = (barW - DESC_W_IN) / 2# - DESC_BIAS_IN
+    descLeft = (barW - DESC_W_IN) / 2#
     envLeft = descLeft
     If envLeft > 0 Then envLeft = 0
     barLeft = x - envLeft
-    descLeft = barLeft + (barW - DESC_W_IN) / 2# - DESC_BIAS_IN
-    descCenter = descLeft + DESC_W_IN / 2#
+    descLeft = barLeft + (barW - DESC_W_IN) / 2#
+    descCenter = barLeft + barW / 2#
 
     barBottom = y + DESC_H_IN + GAP_BAR_DESC_IN
     barTop = barBottom + BAR_H_IN
