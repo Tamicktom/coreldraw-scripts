@@ -27,7 +27,7 @@ All logic lives in one VBA module (`Attribute VB_Name = "GenerateShelfTags"`).
 2. **Excel (no Excel COM)** — unzip the `.xlsx` with `Shell.Application`, parse `sharedStrings.xml` + `sheet1.xml` with MSXML. Do **not** use `Excel.Application` (ActiveX 429 from CorelDRAW).
 3. **Row classification** — product = name in A and numeric price in B; department = text in A and empty B (trim whitespace); skip header / promo (WhatsApp, long legal copy).
 4. **`FillDocument`** — one pass per side (`FRENTE` / `VERSO`), department separators, flow L→R then T→B, new page when needed.
-5. **`DrawShelfTag`** — draws a tag from `tags.cdr` measurements: red rounded bar (width from integer digit count), white Calibri Bold integer + `,cc` (no `R$`), three centered description lines with no underlines. Overall height is fixed; width is `max(bar, description)`. Data is written at draw time; there is no clone/fill of `tags.cdr`.
+5. **`DrawShelfTag`** — draws a tag from `tags.cdr` measurements: red closed curve with left pointer (master path scaled onto the 1/2/3-digit bar box), white Calibri Bold integer + `,cc` (no `R$`), three centered description lines with no underlines. Overall height is fixed; width is `max(bar, description)`. Data is written at draw time; there is no clone/fill of `tags.cdr`.
 6. **`SplitDescription` / `SplitPrice`** — word wrap: 2 lines if both fit ~12–16 characters (~24 mm name block); else 3 lines (even if a line exceeds 16). Price rounded to 2 decimals, cents always two digits.
 
 Public extras: `DumpTagChildNames` (inspect named shapes in the active document). Some older helpers (`ResolveTemplatePath`, recursive `FindNamedIn`, etc.) remain from a clone-based approach that was abandoned.

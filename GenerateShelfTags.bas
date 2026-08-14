@@ -14,21 +14,27 @@ Private Const WRAP_MIN As Long = 12
 Private Const WRAP_MAX As Long = 16
 Private Const PROMO_LEN As Long = 40
 
-' Tag envelope: 22.33 mm tall. Width is max(bar, description).
-Private Const TAG_H_IN As Double = 0.878740157480315     ' 22.33 mm
+' Tag envelope: 23.45 mm tall (bar +10% vs tags.cdr). Width is max(bar, description).
+Private Const TAG_H_IN As Double = 0.922677165354331     ' 23.45 mm
 Private Const PAD_TOP_IN As Double = 0.0366141732283465  ' 0.93 mm above bar
-Private Const BAR_H_IN As Double = 0.439370078740157     ' 11.16 mm
+Private Const BAR_H_IN As Double = 0.483307086614173     ' 12.28 mm (+10%)
 Private Const GAP_BAR_DESC_IN As Double = 0.0925196850393701 ' 2.35 mm
 Private Const DESC_H_IN As Double = 0.310629921259843    ' 7.89 mm
 Private Const DESC_W_IN As Double = 0.943307086614173    ' 23.96 mm
-Private Const BAR_W_1_IN As Double = 0.712204724409449   ' 18.09 mm
-Private Const BAR_W_2_IN As Double = 1.02677165354331    ' 26.08 mm
-Private Const BAR_W_3_IN As Double = 1.38346456692913    ' 35.14 mm
-Private Const BAR_CORNER_IN As Double = 0.0590551181102362 ' ~1.5 mm
+Private Const BAR_W_1_IN As Double = 0.854645669291339   ' 21.71 mm (+20%)
+Private Const BAR_W_2_IN As Double = 1.23212598425197    ' 31.30 mm (+20%)
+Private Const BAR_W_3_IN As Double = 1.66015748031496    ' 42.17 mm (+20%)
+' Master bar path AABB in tags.cdr object space (mm). Mapped onto each digit-width box.
+Private Const BAR_LOCAL_L_MM As Double = -14.6916
+Private Const BAR_LOCAL_B_MM As Double = -3.4688
+Private Const BAR_LOCAL_W_MM As Double = 29.251
+Private Const BAR_LOCAL_H_MM As Double = 13.0177
+Private Const BAR_LOCAL_WALL_L_MM As Double = -12.7351    ' body left after pointer
 Private Const LINE_H_IN As Double = 0.0783464566929134   ' 1.99 mm
 Private Const LINE_GAP_12_IN As Double = 0.0322834645669291 ' 0.82 mm
 Private Const LINE_GAP_23_IN As Double = 0.0433070866141732 ' 1.10 mm
-Private Const CENTS_INSET_IN As Double = 0.00118110236220472 ' 0.03 mm
+Private Const PRICE_LEFT_PAD_IN As Double = 0.0196850393700787 ' 0.50 mm after pointer
+Private Const CENTS_INSET_IN As Double = 0.031496062992126 ' 0.80 mm from top/right
 
 Private Const FONT_NAME As String = "Calibri"
 Private Const PRICE_PT As Double = 48.36
@@ -615,6 +621,62 @@ Private Function TagOuterWidthIn(ByVal digits As Long) As Double
     TagOuterWidthIn = tagRight - tagLeft
 End Function
 
+' Map a local millimetre X from the tags.cdr bar path onto the destination bar box (inches).
+Private Function MapBarX(ByVal localXmm As Double, ByVal barLeft As Double, ByVal barW As Double) As Double
+    MapBarX = barLeft + (localXmm - BAR_LOCAL_L_MM) / BAR_LOCAL_W_MM * barW
+End Function
+
+' Map a local millimetre Y from the tags.cdr bar path onto the destination bar box (inches).
+Private Function MapBarY(ByVal localYmm As Double, ByVal barBottom As Double) As Double
+    MapBarY = barBottom + (localYmm - BAR_LOCAL_B_MM) / BAR_LOCAL_H_MM * BAR_H_IN
+End Function
+
+' Closed curve from the tags.cdr master path: rounded body + left pointer. Height is BAR_H_IN; width follows digit count.
+Private Function DrawPriceBar(lyr As Layer, destDoc As Document, ByVal barLeft As Double, ByVal barBottom As Double, ByVal barW As Double) As Shape
+    Dim crv As Curve
+    Dim sp As SubPath
+    Dim bar As Shape
+
+    On Error Resume Next
+    Set crv = Application.CreateCurve(destDoc)
+    If crv Is Nothing Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+
+    Set sp = crv.CreateSubPath(MapBarX(13.2029, barLeft, barW), MapBarY(9.5468, barBottom))
+    If sp Is Nothing Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Function
+    End If
+
+    sp.AppendLineSegment MapBarX(-11.3786, barLeft, barW), MapBarY(9.5468, barBottom)
+    sp.AppendCurveSegment2 MapBarX(-12.7351, barLeft, barW), MapBarY(8.5248, barBottom), MapBarX(-12.1245, barLeft, barW), MapBarY(9.5468, barBottom), MapBarX(-12.7351, barLeft, barW), MapBarY(9.0864, barBottom)
+    sp.AppendLineSegment MapBarX(-12.7351, barLeft, barW), MapBarY(4.8358, barBottom)
+    sp.AppendLineSegment MapBarX(-14.1633, barLeft, barW), MapBarY(3.7603, barBottom)
+    sp.AppendCurveSegment2 MapBarX(-14.1633, barLeft, barW), MapBarY(2.3157, barBottom), MapBarX(-14.6916, barLeft, barW), MapBarY(3.3634, barBottom), MapBarX(-14.6916, barLeft, barW), MapBarY(2.7125, barBottom)
+    sp.AppendLineSegment MapBarX(-12.7351, barLeft, barW), MapBarY(1.2422, barBottom)
+    sp.AppendLineSegment MapBarX(-12.7351, barLeft, barW), MapBarY(-2.4468, barBottom)
+    sp.AppendCurveSegment2 MapBarX(-11.3786, barLeft, barW), MapBarY(-3.4688, barBottom), MapBarX(-12.7351, barLeft, barW), MapBarY(-3.0084, barBottom), MapBarX(-12.1245, barLeft, barW), MapBarY(-3.4688, barBottom)
+    sp.AppendLineSegment MapBarX(13.2029, barLeft, barW), MapBarY(-3.4687, barBottom)
+    sp.AppendCurveSegment2 MapBarX(14.5594, barLeft, barW), MapBarY(-2.4467, barBottom), MapBarX(13.9488, barLeft, barW), MapBarY(-3.4687, barBottom), MapBarX(14.5594, barLeft, barW), MapBarY(-3.0083, barBottom)
+    sp.AppendLineSegment MapBarX(14.5594, barLeft, barW), MapBarY(8.5269, barBottom)
+    sp.AppendCurveSegment2 MapBarX(13.2029, barLeft, barW), MapBarY(9.5489, barBottom), MapBarX(14.5594, barLeft, barW), MapBarY(9.0885, barBottom), MapBarX(13.9488, barLeft, barW), MapBarY(9.5489, barBottom)
+    sp.Closed = True
+
+    Set bar = lyr.CreateCurve(crv)
+    If Err.Number <> 0 Then Set bar = Nothing
+    Err.Clear
+    On Error GoTo 0
+
+    If bar Is Nothing Then Exit Function
+    ApplyCmyk bar, 0, 100, 100, 0
+    NoOutline bar
+    Set DrawPriceBar = bar
+End Function
+
 Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As Double, ByVal intText As String, ByVal centsText As String, ByVal line1 As String, ByVal line2 As String, ByVal line3 As String) As Shape
     Dim lyr As Layer
     Dim parts As Collection
@@ -629,6 +691,7 @@ Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As
     Dim descLeft As Double
     Dim descCenter As Double
     Dim envLeft As Double
+    Dim priceLeft As Double
     Dim i As Long
     Dim txt As String
     Dim lineBottom As Double
@@ -649,28 +712,23 @@ Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As
     barBottom = y + DESC_H_IN + GAP_BAR_DESC_IN
     barTop = barBottom + BAR_H_IN
 
-    On Error Resume Next
-    Set bar = lyr.CreateRectangle(barLeft, barTop, barLeft + barW, barBottom, BAR_CORNER_IN, BAR_CORNER_IN, BAR_CORNER_IN, BAR_CORNER_IN)
-    If bar Is Nothing Then Set bar = lyr.CreateRectangle(barLeft, barTop, barLeft + barW, barBottom)
-    Err.Clear
-    On Error GoTo 0
+    Set bar = DrawPriceBar(lyr, destDoc, barLeft, barBottom, barW)
     If bar Is Nothing Then Exit Function
-    ApplyCmyk bar, 0, 100, 100, 0
-    NoOutline bar
     parts.Add bar
 
-    Set price = lyr.CreateArtisticText(barLeft, barBottom, intText)
+    priceLeft = MapBarX(BAR_LOCAL_WALL_L_MM, barLeft, barW) + PRICE_LEFT_PAD_IN
+    Set price = lyr.CreateArtisticText(priceLeft, barBottom, intText)
     StyleText price, FONT_NAME, PRICE_PT, True, cdrLeftAlignment
     ApplyCmykFillText price, 0, 0, 0, 0
     NoOutline price
-    NudgeShape price, barLeft - ShapeLeft(price), barBottom - ShapeBottom(price)
+    NudgeShape price, priceLeft - ShapeLeft(price), ((barTop + barBottom) / 2#) - ((ShapeTop(price) + ShapeBottom(price)) / 2#)
     parts.Add price
 
     Set cents = lyr.CreateArtisticText(barLeft, barBottom, "," & centsText)
     StyleText cents, FONT_NAME, CENTS_PT, True, cdrRightAlignment
     ApplyCmykFillText cents, 0, 0, 0, 0
     NoOutline cents
-    NudgeShape cents, (barLeft + barW) - ShapeRight(cents), (barTop - CENTS_INSET_IN) - ShapeTop(cents)
+    NudgeShape cents, (barLeft + barW - CENTS_INSET_IN) - ShapeRight(cents), (barTop - CENTS_INSET_IN) - ShapeTop(cents)
     parts.Add cents
 
     For i = 1 To 3
