@@ -927,9 +927,8 @@ Private Sub SplitDescription(ByVal productName As String, ByRef line1 As String,
         If BestThreeLines(words, maxLen, line1, line2, line3) Then Exit Sub
     Next maxLen
 
-    If Not BestTwoLines(words, 1000, line1, line2, line3) Then
-        BestThreeLines words, 1000, line1, line2, line3
-    End If
+    If BestThreeLines(words, 1000, line1, line2, line3) Then Exit Sub
+    BestTwoLines words, 1000, line1, line2, line3
 End Sub
 
 Private Function BestTwoLines(words() As String, ByVal maxLen As Long, ByRef line1 As String, ByRef line2 As String, ByRef line3 As String) As Boolean
