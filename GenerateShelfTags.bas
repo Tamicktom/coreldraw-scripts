@@ -685,16 +685,37 @@ Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As
             lineBottom = y
         End If
         If txt <> "" Then
-            Set desc = lyr.CreateArtisticText(descLeft, lineBottom, txt)
-            StyleText desc, FONT_NAME, DESC_PT, True, cdrCenterAlignment
-            ApplyCmykFillText desc, 0, 0, 0, 100
-            NoOutline desc
-            NudgeShape desc, descCenter - ((ShapeLeft(desc) + ShapeRight(desc)) / 2#), lineBottom - ShapeBottom(desc)
-            parts.Add desc
+            Set desc = PlaceDescriptionLine(lyr, txt, descLeft, lineBottom, descCenter)
+            If Not desc Is Nothing Then parts.Add desc
         End If
     Next i
 
     Set DrawShelfTag = GroupParts(parts)
+End Function
+
+' Place a description line on a shared baseline: lock Y with "H" (no extra extents),
+' then restore the real string and center horizontally only.
+Private Function PlaceDescriptionLine(lyr As Layer, ByVal txt As String, ByVal xHint As Double, ByVal lineBottom As Double, ByVal descCenter As Double) As Shape
+    Dim desc As Shape
+
+    Set desc = lyr.CreateArtisticText(xHint, lineBottom, "H")
+    If desc Is Nothing Then Exit Function
+    StyleText desc, FONT_NAME, DESC_PT, True, cdrCenterAlignment
+    ApplyCmykFillText desc, 0, 0, 0, 100
+    NoOutline desc
+    NudgeShape desc, 0, lineBottom - ShapeBottom(desc)
+
+    On Error Resume Next
+    desc.Text.Story = txt
+    If Err.Number <> 0 Then
+        Err.Clear
+        desc.Text.Story.Text = txt
+    End If
+    Err.Clear
+    On Error GoTo 0
+
+    NudgeShape desc, descCenter - ((ShapeLeft(desc) + ShapeRight(desc)) / 2#), 0
+    Set PlaceDescriptionLine = desc
 End Function
 
 Private Function ShapeLeft(shp As Shape) As Double
