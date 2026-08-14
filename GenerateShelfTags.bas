@@ -21,8 +21,8 @@ Private Const BAR_H_IN As Double = 0.483307086614173     ' 12.28 mm (+10%)
 Private Const GAP_BAR_DESC_IN As Double = 0.0925196850393701 ' 2.35 mm
 Private Const DESC_H_IN As Double = 0.310629921259843    ' 7.89 mm
 Private Const DESC_W_IN As Double = 0.943307086614173    ' 23.96 mm
-Private Const BAR_W_1_IN As Double = 0.854645669291339   ' 21.71 mm (+20%)
-Private Const BAR_W_2_IN As Double = 1.23212598425197    ' 31.30 mm (+20%)
+Private Const BAR_W_1_IN As Double = 0.78740157480315    ' 20.00 mm
+Private Const BAR_W_2_IN As Double = 1.16141732283465    ' 29.50 mm
 Private Const BAR_W_3_IN As Double = 1.66015748031496    ' 42.17 mm (+20%)
 ' Master bar path AABB in tags.cdr object space (mm). Mapped onto each digit-width box.
 Private Const BAR_LOCAL_L_MM As Double = -14.6916
