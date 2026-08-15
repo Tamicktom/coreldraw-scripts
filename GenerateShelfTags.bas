@@ -46,10 +46,22 @@ Private Const PHOTO_FOLDER As String = "C:\scripts\fotos"
 Private Const PHOTO_MAX_IN As Double = 1.18110236220472    ' 30 mm longest side
 Private Const PHOTO_GAP_IN As Double = 0.0590551181102362  ' 1.5 mm above tag
 
+Private Type PhotoRec
+    Path As String
+    Key As String
+    FileName As String
+    TokenBlob As String
+    SizeBlob As String
+    FileStamp As Double
+End Type
+
 Private mWarnings As Collection
 Private mMissingChildLogged As Boolean
 Private mStep As String
 Private mPhotoIndex As Object
+Private mPhotoKeyIx As Object
+Private mPhotos() As PhotoRec
+Private mPhotoCount As Long
 Private mPhotosPlaced As Long
 Private mPhotosMissed As Long
 
@@ -69,6 +81,8 @@ Public Sub GenerateShelfTags()
     mMissingChildLogged = False
     mStep = "start"
     Set mPhotoIndex = Nothing
+    Set mPhotoKeyIx = Nothing
+    mPhotoCount = 0
     mPhotosPlaced = 0
     mPhotosMissed = 0
 
@@ -672,10 +686,22 @@ End Function
 
 Private Function IndexPngFolder(ByVal folder As String) As Object
     Dim dict As Object
+    Dim keyIx As Object
     Dim pattern As String
     Dim fn As String
     Dim key As String
+    Dim tokenBlob As String
+    Dim sizeBlob As String
     Dim fullPath As String
+    Dim existingPath As String
+    Dim ix As Long
+    Dim newIsJunk As Boolean
+    Dim oldIsJunk As Boolean
+    Dim newStamp As Double
+    Dim oldStamp As Double
+
+    mPhotoCount = 0
+    Set mPhotoKeyIx = Nothing
 
     folder = Trim$(folder)
     If folder = "" Then Exit Function
@@ -689,7 +715,8 @@ Private Function IndexPngFolder(ByVal folder As String) As Object
 
     On Error Resume Next
     Set dict = CreateObject("Scripting.Dictionary")
-    If Err.Number <> 0 Or dict Is Nothing Then
+    Set keyIx = CreateObject("Scripting.Dictionary")
+    If Err.Number <> 0 Or dict Is Nothing Or keyIx Is Nothing Then
         Err.Clear
         On Error GoTo 0
         AddWarning "Could not create photo index (Scripting.Dictionary)."
@@ -709,53 +736,685 @@ Private Function IndexPngFolder(ByVal folder As String) As Object
     Err.Clear
     On Error GoTo 0
 
+    ReDim mPhotos(1 To 256)
+
     Do While fn <> ""
-        key = NormalizePhotoKey(FileStem(fn))
+        BuildMatchData FileStem(fn), True, key, tokenBlob, sizeBlob
         If key <> "" Then
             fullPath = pattern & fn
+            newIsJunk = PhotoNameIsJunk(fn)
+            newStamp = PhotoFileStamp(fullPath)
             If dict.Exists(key) Then
-                AddWarning "Duplicate PNG after normalize: " & fn
+                existingPath = CStr(dict(key))
+                oldIsJunk = PhotoNameIsJunk(FileNameOnly(existingPath))
+                ix = CLng(keyIx(key))
+                oldStamp = mPhotos(ix).FileStamp
+                If newIsJunk And Not oldIsJunk Then
+                    ' Keep the clean file already indexed for this key.
+                ElseIf (Not newIsJunk And oldIsJunk) Or (newIsJunk = oldIsJunk And newStamp > oldStamp) Then
+                    dict(key) = fullPath
+                    AssignPhotoRec mPhotos(ix), fullPath, fn, key, tokenBlob, sizeBlob, newStamp
+                    If Not newIsJunk And Not oldIsJunk Then
+                        AddWarning "Duplicate PNG after normalize: " & fn
+                    End If
+                ElseIf Not newIsJunk And Not oldIsJunk Then
+                    AddWarning "Duplicate PNG after normalize: " & fn
+                End If
             Else
                 dict.Add key, fullPath
+                mPhotoCount = mPhotoCount + 1
+                If mPhotoCount > UBound(mPhotos) Then
+                    ReDim Preserve mPhotos(1 To mPhotoCount + 255)
+                End If
+                AssignPhotoRec mPhotos(mPhotoCount), fullPath, fn, key, tokenBlob, sizeBlob, newStamp
+                keyIx.Add key, mPhotoCount
             End If
         End If
         fn = Dir$
     Loop
 
+    Set mPhotoKeyIx = keyIx
     Set IndexPngFolder = dict
 End Function
 
 Private Function LookupPhoto(ByVal productName As String) As String
-    Dim key As String
+    Dim cleaned As String
+    Dim parts() As String
+    Dim i As Long
+    Dim p As String
+    Dim firstPath As String
+    Dim otherPath As String
+
     If mPhotoIndex Is Nothing Then Exit Function
-    key = NormalizePhotoKey(productName)
-    If key = "" Then Exit Function
-    If mPhotoIndex.Exists(key) Then LookupPhoto = CStr(mPhotoIndex(key))
+    cleaned = CleanMatchText(productName, False)
+    If cleaned = "" Then Exit Function
+
+    p = LookupOneProduct(cleaned)
+    If InStr(cleaned, " ou ") = 0 Then
+        LookupPhoto = p
+        Exit Function
+    End If
+    If p <> "" Then
+        LookupPhoto = p
+        Exit Function
+    End If
+
+    parts = Split(cleaned, " ou ")
+    firstPath = ""
+    otherPath = ""
+    For i = 0 To UBound(parts)
+        p = LookupOneProduct(Trim$(parts(i)), 2)
+        If p <> "" Then
+            If firstPath = "" Then
+                firstPath = p
+            ElseIf StrComp(p, firstPath, vbTextCompare) <> 0 Then
+                otherPath = p
+            End If
+        End If
+    Next i
+
+    If firstPath <> "" Then
+        If otherPath <> "" Then
+            AddWarning productName & ": OU matched two PNGs; using " & FileNameOnly(firstPath)
+        End If
+        LookupPhoto = firstPath
+    End If
 End Function
 
-Private Function NormalizePhotoKey(ByVal s As String) As String
+Private Function LookupOneProduct(ByVal cleanedName As String, Optional ByVal minRequired As Long = 1) As String
+    Dim key As String
+    Dim tokenBlob As String
+    Dim sizeBlob As String
+
+    If Trim$(cleanedName) = "" Then Exit Function
+    BuildMatchData cleanedName, False, key, tokenBlob, sizeBlob
+    If key = "" Then Exit Function
+    If mPhotoIndex.Exists(key) Then
+        LookupOneProduct = CStr(mPhotoIndex(key))
+        Exit Function
+    End If
+    If CountRequiredExcelTokens(tokenBlob) < minRequired Then Exit Function
+    LookupOneProduct = LookupByContainment(tokenBlob, sizeBlob, cleanedName)
+End Function
+
+Private Function LookupByContainment(ByVal excelBlob As String, ByVal excelSize As String, ByVal productLabel As String) As String
+    Dim i As Long
+    Dim extra As Long
+    Dim missingOpt As Long
+    Dim klen As Long
+    Dim stamp As Double
+    Dim bestExtra As Long
+    Dim bestMissing As Long
+    Dim bestStamp As Double
+    Dim bestLen As Long
+    Dim bestPath As String
+    Dim bestName As String
+    Dim tied As Boolean
+    Dim tieName As String
+    Dim sizeMissName As String
+    Dim better As Boolean
+
+    bestExtra = 2147483647
+    bestMissing = 2147483647
+    bestStamp = -1
+    bestLen = 2147483647
+    bestPath = ""
+    bestName = ""
+    tied = False
+    tieName = ""
+    sizeMissName = ""
+
+    For i = 1 To mPhotoCount
+        If ExcelTokensContained(excelBlob, mPhotos(i).TokenBlob) Then
+            If Not SizeSetsAgree(excelSize, mPhotos(i).SizeBlob) Then
+                If sizeMissName = "" Then sizeMissName = mPhotos(i).FileName
+            Else
+                extra = CountExtraPhotoTokens(excelBlob, mPhotos(i).TokenBlob)
+                missingOpt = CountMissingOptionalTokens(excelBlob, mPhotos(i).TokenBlob)
+                klen = Len(mPhotos(i).Key)
+                stamp = mPhotos(i).FileStamp
+                better = False
+                If extra < bestExtra Then
+                    better = True
+                ElseIf extra = bestExtra And missingOpt < bestMissing Then
+                    better = True
+                ElseIf extra = bestExtra And missingOpt = bestMissing And stamp > bestStamp Then
+                    better = True
+                ElseIf extra = bestExtra And missingOpt = bestMissing And stamp = bestStamp And klen < bestLen Then
+                    better = True
+                End If
+                If better Then
+                    bestExtra = extra
+                    bestMissing = missingOpt
+                    bestStamp = stamp
+                    bestLen = klen
+                    bestPath = mPhotos(i).Path
+                    bestName = mPhotos(i).FileName
+                    tied = False
+                    tieName = ""
+                ElseIf extra = bestExtra And missingOpt = bestMissing And stamp = bestStamp And klen = bestLen Then
+                    If StrComp(mPhotos(i).Path, bestPath, vbTextCompare) <> 0 Then
+                        tied = True
+                        tieName = mPhotos(i).FileName
+                    End If
+                End If
+            End If
+        End If
+    Next i
+
+    If tied Then
+        AddWarning productLabel & ": PNG tie (" & bestName & " / " & tieName & ")."
+        Exit Function
+    End If
+    If bestPath <> "" Then
+        LookupByContainment = bestPath
+        Exit Function
+    End If
+    If sizeMissName <> "" Then
+        AddWarning productLabel & ": PNG size mismatch (" & sizeMissName & ")."
+    End If
+End Function
+
+Private Sub BuildMatchData(ByVal raw As String, ByVal isPhoto As Boolean, ByRef key As String, ByRef tokenBlob As String, ByRef sizeBlob As String)
+    Dim cleaned As String
+    cleaned = CleanMatchText(raw, isPhoto)
+    key = FoldUnitsKey(cleaned, tokenBlob, sizeBlob)
+End Sub
+
+Private Function CleanMatchText(ByVal s As String, ByVal isPhoto As Boolean) As String
     Dim i As Long
     Dim ch As String
     Dim acc As String
+    Dim folded As String
 
-    s = LCase$(Trim$(s))
+    s = Trim$(s)
+    If isPhoto Then s = StripLeadingDatePrefix(s)
+    s = StripControlAndBom(s)
+    s = LCase$(s)
     If Len(s) >= 4 Then
         If Right$(s, 4) = ".png" Then s = Left$(s, Len(s) - 4)
     End If
+    If isPhoto Then s = StripPhotoJunk(s)
     s = Replace(s, "_", " ")
     s = Replace(s, "-", " ")
+    s = Replace(s, "/", " ")
 
     acc = ""
     For i = 1 To Len(s)
         ch = Mid$(s, i, 1)
         Select Case ch
-            Case "\", "/", ":", "*", "?", """", "<", ">", "|"
+            Case "\", ":", "*", "?", """", "<", ">", "|"
             Case Else
-                acc = acc & ch
+                folded = FoldAccentChar(ch)
+                acc = acc & folded
         End Select
     Next i
 
-    NormalizePhotoKey = NormalizeSpaces(acc)
+    CleanMatchText = NormalizeSpaces(acc)
+End Function
+
+Private Function StripControlAndBom(ByVal s As String) As String
+    Dim i As Long
+    Dim c As Long
+    Dim acc As String
+    Dim ch As String
+
+    acc = ""
+    For i = 1 To Len(s)
+        ch = Mid$(s, i, 1)
+        c = AscW(ch)
+        If c < 0 Then c = c + 65536
+        If c <> 65279 And c >= 32 Then acc = acc & ch
+    Next i
+    StripControlAndBom = acc
+End Function
+
+Private Function StripLeadingDatePrefix(ByVal s As String) As String
+    Dim i As Long
+    Dim j As Long
+    Dim d1 As Long
+    Dim d2 As Long
+    Dim y As Long
+    Dim ch As String
+    Dim rest As String
+
+    s = Trim$(s)
+    If s = "" Then Exit Function
+    i = 1
+    d1 = 0
+    Do While i <= Len(s)
+        ch = Mid$(s, i, 1)
+        If ch < "0" Or ch > "9" Then Exit Do
+        d1 = d1 + 1
+        i = i + 1
+    Loop
+    If d1 < 1 Or d1 > 2 Then
+        StripLeadingDatePrefix = s
+        Exit Function
+    End If
+    If i > Len(s) Then
+        StripLeadingDatePrefix = s
+        Exit Function
+    End If
+    If Mid$(s, i, 1) <> "-" Then
+        StripLeadingDatePrefix = s
+        Exit Function
+    End If
+    i = i + 1
+    d2 = 0
+    Do While i <= Len(s)
+        ch = Mid$(s, i, 1)
+        If ch < "0" Or ch > "9" Then Exit Do
+        d2 = d2 + 1
+        i = i + 1
+    Loop
+    If d2 < 1 Or d2 > 2 Then
+        StripLeadingDatePrefix = s
+        Exit Function
+    End If
+    If i <= Len(s) Then
+        If Mid$(s, i, 1) = "-" Then
+            j = i + 1
+            y = 0
+            Do While j <= Len(s)
+                ch = Mid$(s, j, 1)
+                If ch < "0" Or ch > "9" Then Exit Do
+                y = y + 1
+                j = j + 1
+            Loop
+            If y = 4 Then i = j
+        End If
+    End If
+    Do While i <= Len(s)
+        If Mid$(s, i, 1) <> " " Then Exit Do
+        i = i + 1
+    Loop
+    If i <= Len(s) Then
+        If Mid$(s, i, 1) = "-" Then i = i + 1
+    End If
+    Do While i <= Len(s)
+        If Mid$(s, i, 1) <> " " Then Exit Do
+        i = i + 1
+    Loop
+    If i > Len(s) Then
+        StripLeadingDatePrefix = s
+        Exit Function
+    End If
+    rest = Mid$(s, i)
+    If rest = "" Then
+        StripLeadingDatePrefix = s
+    Else
+        StripLeadingDatePrefix = rest
+    End If
+End Function
+
+Private Function StripPhotoJunk(ByVal s As String) As String
+    Dim p As Long
+    Dim i As Long
+    Dim inner As String
+    Dim allDigits As Boolean
+    Dim ch As String
+
+    s = Trim$(s)
+    s = Replace(s, "removebg-preview", " ")
+    s = Replace(s, "removebg", " ")
+    s = Replace(s, "preview", " ")
+    Do
+        s = Trim$(s)
+        If Right$(s, 1) <> ")" Then Exit Do
+        p = InStrRev(s, "(")
+        If p <= 0 Then Exit Do
+        inner = Mid$(s, p + 1, Len(s) - p - 1)
+        If inner = "" Then Exit Do
+        allDigits = True
+        For i = 1 To Len(inner)
+            ch = Mid$(inner, i, 1)
+            If ch < "0" Or ch > "9" Then
+                allDigits = False
+                Exit For
+            End If
+        Next i
+        If Not allDigits Then Exit Do
+        s = Trim$(Left$(s, p - 1))
+    Loop
+    StripPhotoJunk = NormalizeSpaces(s)
+End Function
+
+Private Function FoldAccentChar(ByVal ch As String) As String
+    Dim c As Long
+    c = AscW(ch)
+    If c < 0 Then c = c + 65536
+    Select Case c
+        Case 192, 193, 194, 195, 196, 224, 225, 226, 227, 228
+            FoldAccentChar = "a"
+        Case 199, 231
+            FoldAccentChar = "c"
+        Case 200, 201, 202, 203, 232, 233, 234, 235
+            FoldAccentChar = "e"
+        Case 204, 205, 206, 207, 236, 237, 238, 239
+            FoldAccentChar = "i"
+        Case 209, 241
+            FoldAccentChar = "n"
+        Case 210, 211, 212, 213, 214, 242, 243, 244, 245, 246
+            FoldAccentChar = "o"
+        Case 217, 218, 219, 220, 249, 250, 251, 252
+            FoldAccentChar = "u"
+        Case 221, 253, 255
+            FoldAccentChar = "y"
+        Case Else
+            FoldAccentChar = ch
+    End Select
+End Function
+
+Private Function FoldUnitsKey(ByVal s As String, ByRef tokenBlob As String, ByRef sizeBlob As String) As String
+    Dim parts() As String
+    Dim i As Long
+    Dim tok As String
+    Dim nxt As String
+    Dim merged As String
+    Dim accKey As String
+    Dim unitCode As String
+
+    tokenBlob = " "
+    sizeBlob = " "
+    accKey = ""
+    s = Trim$(s)
+    If s = "" Then Exit Function
+    parts = Split(s, " ")
+    i = 0
+    Do While i <= UBound(parts)
+        tok = parts(i)
+        If tok <> "" Then
+            merged = ""
+            If IsAllDigits(tok) And i < UBound(parts) Then
+                nxt = parts(i + 1)
+                unitCode = CanonicalUnit(nxt)
+                If IsUnitWord(nxt) And unitCode <> "" Then
+                    merged = tok & unitCode
+                    i = i + 1
+                End If
+            End If
+            If merged = "" Then merged = FoldUnitToken(tok)
+            If merged <> "" Then
+                If accKey <> "" Then accKey = accKey & " "
+                accKey = accKey & merged
+                tokenBlob = tokenBlob & merged & " "
+                If IsSizeToken(merged) Then sizeBlob = sizeBlob & SizeNumberOf(merged) & " "
+            End If
+        End If
+        i = i + 1
+    Loop
+    FoldUnitsKey = accKey
+End Function
+
+Private Function FoldUnitToken(ByVal tok As String) As String
+    Dim i As Long
+    Dim ch As String
+    Dim numPart As String
+    Dim unitPart As String
+    Dim unitCode As String
+
+    If tok = "gr" Or tok = "g" Or tok = "gramas" Or tok = "grama" Then Exit Function
+    If tok = "lt" Or tok = "l" Or tok = "litro" Or tok = "litros" Then Exit Function
+    If tok = "ml" Then Exit Function
+    If tok = "kg" Or tok = "kgs" Or tok = "quilo" Or tok = "quilos" Then
+        FoldUnitToken = "kg"
+        Exit Function
+    End If
+    If tok = "unidades" Or tok = "unidade" Or tok = "un" Then
+        FoldUnitToken = "unidades"
+        Exit Function
+    End If
+
+    i = 1
+    Do While i <= Len(tok)
+        ch = Mid$(tok, i, 1)
+        If ch < "0" Or ch > "9" Then Exit Do
+        numPart = numPart & ch
+        i = i + 1
+    Loop
+    If numPart = "" Then
+        FoldUnitToken = tok
+        Exit Function
+    End If
+    unitPart = Mid$(tok, i)
+    If unitPart = "" Then
+        FoldUnitToken = numPart
+        Exit Function
+    End If
+    unitCode = CanonicalUnit(unitPart)
+    If unitCode = "" Then
+        FoldUnitToken = tok
+    Else
+        FoldUnitToken = numPart & unitCode
+    End If
+End Function
+
+Private Function CanonicalUnit(ByVal u As String) As String
+    u = LCase$(Trim$(u))
+    If u = "ml" Then
+        CanonicalUnit = "ml"
+    ElseIf u = "l" Or u = "lt" Or u = "litro" Or u = "litros" Then
+        CanonicalUnit = "l"
+    ElseIf u = "kg" Or u = "kgs" Then
+        CanonicalUnit = "kg"
+    ElseIf u = "g" Or u = "gr" Or u = "gramas" Or u = "grama" Then
+        CanonicalUnit = "g"
+    End If
+End Function
+
+Private Function IsUnitWord(ByVal tok As String) As Boolean
+    IsUnitWord = (CanonicalUnit(tok) <> "")
+End Function
+
+Private Function IsAllDigits(ByVal s As String) As Boolean
+    Dim i As Long
+    Dim ch As String
+    If s = "" Then Exit Function
+    For i = 1 To Len(s)
+        ch = Mid$(s, i, 1)
+        If ch < "0" Or ch > "9" Then Exit Function
+    Next i
+    IsAllDigits = True
+End Function
+
+Private Function IsSizeToken(ByVal tok As String) As Boolean
+    Dim i As Long
+    Dim ch As String
+    Dim unitPart As String
+    If tok = "" Then Exit Function
+    i = 1
+    Do While i <= Len(tok)
+        ch = Mid$(tok, i, 1)
+        If ch < "0" Or ch > "9" Then Exit Do
+        i = i + 1
+    Loop
+    If i = 1 Then Exit Function
+    If i > Len(tok) Then Exit Function
+    unitPart = Mid$(tok, i)
+    IsSizeToken = (unitPart = "g" Or unitPart = "kg" Or unitPart = "l" Or unitPart = "ml")
+End Function
+
+Private Function SizeNumberOf(ByVal tok As String) As String
+    Dim i As Long
+    Dim ch As String
+    Dim acc As String
+    For i = 1 To Len(tok)
+        ch = Mid$(tok, i, 1)
+        If ch < "0" Or ch > "9" Then Exit For
+        acc = acc & ch
+    Next i
+    SizeNumberOf = acc
+End Function
+
+Private Function ExcelTokensContained(ByVal excelBlob As String, ByVal photoBlob As String) As Boolean
+    Dim parts() As String
+    Dim i As Long
+    Dim tok As String
+    Dim required As Long
+
+    excelBlob = Trim$(excelBlob)
+    If excelBlob = "" Then Exit Function
+    parts = Split(excelBlob, " ")
+    required = 0
+    For i = 0 To UBound(parts)
+        tok = parts(i)
+        If IsRequiredExcelToken(tok) Then
+            required = required + 1
+            If InStr(photoBlob, " " & tok & " ") = 0 Then Exit Function
+        End If
+    Next i
+    If required = 0 Then Exit Function
+    ExcelTokensContained = True
+End Function
+
+Private Function SizeSetsAgree(ByVal excelSize As String, ByVal photoSize As String) As Boolean
+    Dim parts() As String
+    Dim i As Long
+    Dim n As String
+
+    excelSize = Trim$(excelSize)
+    photoSize = Trim$(photoSize)
+    If excelSize = "" Then
+        SizeSetsAgree = True
+        Exit Function
+    End If
+    If photoSize = "" Then Exit Function
+
+    parts = Split(excelSize, " ")
+    For i = 0 To UBound(parts)
+        n = parts(i)
+        If n <> "" Then
+            If InStr(" " & photoSize & " ", " " & n & " ") = 0 Then Exit Function
+        End If
+    Next i
+    parts = Split(photoSize, " ")
+    For i = 0 To UBound(parts)
+        n = parts(i)
+        If n <> "" Then
+            If InStr(" " & excelSize & " ", " " & n & " ") = 0 Then Exit Function
+        End If
+    Next i
+    SizeSetsAgree = True
+End Function
+
+Private Function CountExtraPhotoTokens(ByVal excelBlob As String, ByVal photoBlob As String) As Long
+    Dim parts() As String
+    Dim i As Long
+    Dim tok As String
+    Dim n As Long
+
+    photoBlob = Trim$(photoBlob)
+    If photoBlob = "" Then Exit Function
+    parts = Split(photoBlob, " ")
+    For i = 0 To UBound(parts)
+        tok = parts(i)
+        If tok <> "" Then
+            If Not IsStopword(tok) And Not IsPromoToken(tok) And Not IsOptionalExcelToken(tok) Then
+                If InStr(excelBlob, " " & tok & " ") = 0 Then n = n + 1
+            End If
+        End If
+    Next i
+    CountExtraPhotoTokens = n
+End Function
+
+Private Function IsRequiredExcelToken(ByVal tok As String) As Boolean
+    If Len(tok) < 3 Then Exit Function
+    If IsStopword(tok) Then Exit Function
+    If IsOptionalExcelToken(tok) Then Exit Function
+    IsRequiredExcelToken = True
+End Function
+
+Private Function IsOptionalExcelToken(ByVal tok As String) As Boolean
+    If tok = "kg" Or tok = "unidades" Then
+        IsOptionalExcelToken = True
+    ElseIf tok = "peca" Or tok = "pedaco" Or tok = "fatiado" Or tok = "fatiada" Then
+        IsOptionalExcelToken = True
+    ElseIf tok = "inteiro" Or tok = "inteira" Then
+        IsOptionalExcelToken = True
+    End If
+End Function
+
+Private Function CountMissingOptionalTokens(ByVal excelBlob As String, ByVal photoBlob As String) As Long
+    Dim parts() As String
+    Dim i As Long
+    Dim tok As String
+    Dim n As Long
+
+    excelBlob = Trim$(excelBlob)
+    If excelBlob = "" Then Exit Function
+    parts = Split(excelBlob, " ")
+    For i = 0 To UBound(parts)
+        tok = parts(i)
+        If IsOptionalExcelToken(tok) Then
+            If InStr(photoBlob, " " & tok & " ") = 0 Then n = n + 1
+        End If
+    Next i
+    CountMissingOptionalTokens = n
+End Function
+
+Private Function CountRequiredExcelTokens(ByVal excelBlob As String) As Long
+    Dim parts() As String
+    Dim i As Long
+    Dim n As Long
+    excelBlob = Trim$(excelBlob)
+    If excelBlob = "" Then Exit Function
+    parts = Split(excelBlob, " ")
+    For i = 0 To UBound(parts)
+        If IsRequiredExcelToken(parts(i)) Then n = n + 1
+    Next i
+    CountRequiredExcelTokens = n
+End Function
+
+Private Function IsStopword(ByVal tok As String) As Boolean
+    If tok = "de" Or tok = "da" Or tok = "do" Or tok = "das" Or tok = "dos" Then
+        IsStopword = True
+    ElseIf tok = "com" Or tok = "para" Then
+        IsStopword = True
+    End If
+End Function
+
+Private Function IsPromoToken(ByVal tok As String) As Boolean
+    Dim pre As String
+    If Len(tok) < 3 Then Exit Function
+    pre = Left$(tok, 2)
+    If pre = "lv" Or pre = "pg" Then
+        IsPromoToken = IsAllDigits(Mid$(tok, 3))
+    End If
+End Function
+
+Private Function PhotoNameIsJunk(ByVal fn As String) As Boolean
+    Dim stem As String
+    stem = LCase$(FileStem(fn))
+    If InStr(stem, "removebg") > 0 Then
+        PhotoNameIsJunk = True
+    ElseIf InStr(stem, "preview") > 0 Then
+        PhotoNameIsJunk = True
+    ElseIf InStr(stem, "(") > 0 Then
+        PhotoNameIsJunk = True
+    End If
+End Function
+
+Private Sub AssignPhotoRec(ByRef rec As PhotoRec, ByVal fullPath As String, ByVal fn As String, ByVal key As String, ByVal tokenBlob As String, ByVal sizeBlob As String, ByVal stamp As Double)
+    rec.Path = fullPath
+    rec.FileName = fn
+    rec.Key = key
+    rec.TokenBlob = tokenBlob
+    rec.SizeBlob = sizeBlob
+    rec.FileStamp = stamp
+End Sub
+
+Private Function PhotoFileStamp(ByVal path As String) As Double
+    Dim d As Date
+    Dim errNum As Long
+    If path = "" Then Exit Function
+    On Error Resume Next
+    d = FileDateTime(path)
+    errNum = Err.Number
+    Err.Clear
+    On Error GoTo 0
+    If errNum <> 0 Then Exit Function
+    PhotoFileStamp = CDbl(d)
 End Function
 
 Private Function PlaceProductPhoto(destDoc As Document, ByVal photoPath As String, ByVal blockLeft As Double, ByVal rowTop As Double, ByVal blockW As Double) As Shape

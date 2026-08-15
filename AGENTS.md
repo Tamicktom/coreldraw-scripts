@@ -27,7 +27,7 @@ All logic lives in one VBA module (`Attribute VB_Name = "GenerateShelfTags"`).
 2. **Excel (no Excel COM)** — unzip the `.xlsx` with `Shell.Application`, parse `sharedStrings.xml` + `sheet1.xml` with MSXML. Do **not** use `Excel.Application` (ActiveX 429 from CorelDRAW).
 3. **Row classification** — product = name in A and numeric price in B; department = text in A and empty B (trim whitespace); skip header / promo (WhatsApp, long legal copy).
 4. **`FillDocument`** — one pass per side (`FRENTE` / `VERSO`), department separators, flow L→R then T→B, new page when needed.
-5. **`DrawShelfTag`** — draws a tag from `tags.cdr` measurements: red closed curve with left pointer (master path scaled onto the 1/2/3-digit bar box), white Calibri Bold integer + `,cc` (no `R$`), three centered description lines with no underlines. Overall height is fixed; width is `max(bar, description)`. Data is written at draw time; there is no clone/fill of `tags.cdr`.
+5. **`DrawShelfTag`** — draws a tag from `tags.cdr` measurements: red closed curve with left pointer (master path scaled onto the 1/2/3-digit bar box), white Calibri Bold integer + `,cc` (no `R$`), three centered description lines with no underlines. Overall height is fixed; width is `max(bar, description)`. Data is written at draw time; there is no clone/fill of `tags.cdr`. Optional product `.png` files from `PHOTO_FOLDER` are matched to the Excel name: exact key first (accents folded, units like `500 GR`/`500g`, campaign date and export junk stripped on the **photo** stem only), then token containment of required Excel words. Brand tokens must be present; disagreeing pack sizes warn and skip. Among valid hits, the newer file (`FileDateTime` last-write, if available) wins over an older one. `OU` rows try each side and use the first art. Photos are scaled so the longest side is 30 mm, placed above the tag, and grouped with it.
 6. **`SplitDescription` / `SplitPrice`** — word wrap: 2 lines if both fit ~12–16 characters (~24 mm name block); else 3 lines (even if a line exceeds 16). Price rounded to 2 decimals, cents always two digits.
 
 Public extras: `DumpTagChildNames` (inspect named shapes in the active document). Some older helpers (`ResolveTemplatePath`, recursive `FindNamedIn`, etc.) remain from a clone-based approach that was abandoned.
@@ -49,4 +49,4 @@ With `example.xlsx`: **81 tags**, **39 frente**, **42 verso**, prices 1–2 inte
 
 ## Out of scope (v1)
 
-Print sheet grid, crop marks, font shrink for long names, 4-digit prices (skip + warn), placing tags into the production CDR automatically.
+Print sheet grid, crop marks, font shrink for long names, 4-digit prices (skip + warn), placing tags into the production CDR automatically, Levenshtein / typo-style fuzzy photo matching.

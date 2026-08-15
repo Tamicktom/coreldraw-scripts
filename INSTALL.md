@@ -28,13 +28,13 @@ After updating `GenerateShelfTags.bas`, import it again (or paste over the old m
 
 1. **Tools > Macros > Run** (or Macro Manager) and run **GenerateShelfTags**.
 2. Pick the weekly `.xlsx`.
-3. The macro creates two new Letter documents and **draws** each tag (red price bar, integer, cents, description lines — matching `tags.cdr`: Calibri Bold, no `R$`, no underlines).
+3. The macro creates two new Letter documents and **draws** each tag (red price bar, integer, cents, description lines — matching `tags.cdr`: Calibri Bold, no `R$`, no underlines). If `PHOTO_FOLDER` is set, it looks for a `.png` whose name matches the product description: exact match after normalize (lowercase, accents, spaces, units), then a token-containment fallback. Date prefixes such as `16-1` or `24-7-2026-` are stripped from **photo** filenames only. If several files still match, the one with the newest last-write date is used. A match is imported **above** the tag, longest side 30 mm, grouped with the tag.
 4. It saves `example-frente.cdr` and `example-verso.cdr` next to the workbook.
-5. A message box reports tag counts.
+5. A message box reports tag counts and how many photos were placed or missed.
 
 Copy department groups from those files into the live layout by hand. Print grid and cut marks are out of scope for this version.
 
-Fonts, sizes, and bar widths live in the constants at the top of `GenerateShelfTags.bas` / `DrawShelfTag`. After changing the `.bas`, re-import it into the GMS.
+Set `PHOTO_FOLDER` at the top of `GenerateShelfTags.bas` to the folder that holds product PNGs (empty string skips photos). Fonts, sizes, bar widths, and photo scale live in the constants at the top of `GenerateShelfTags.bas` / `DrawShelfTag`. After changing the `.bas`, re-import it into the GMS.
 
 ## Requirements
 
