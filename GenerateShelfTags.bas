@@ -41,9 +41,17 @@ Private Const PRICE_PT As Double = 48.36
 Private Const CENTS_PT As Double = 22.12
 Private Const DESC_PT As Double = 8.85
 
+' Product photos (optional). Empty PHOTO_FOLDER skips import; tags still generate.
+Private Const PHOTO_FOLDER As String = "C:\scripts\fotos"
+Private Const PHOTO_MAX_IN As Double = 1.18110236220472    ' 30 mm longest side
+Private Const PHOTO_GAP_IN As Double = 0.0590551181102362  ' 1.5 mm above tag
+
 Private mWarnings As Collection
 Private mMissingChildLogged As Boolean
 Private mStep As String
+Private mPhotoIndex As Object
+Private mPhotosPlaced As Long
+Private mPhotosMissed As Long
 
 Public Sub GenerateShelfTags()
     Dim xlsxPath As String
@@ -60,6 +68,9 @@ Public Sub GenerateShelfTags()
     Set mWarnings = New Collection
     mMissingChildLogged = False
     mStep = "start"
+    Set mPhotoIndex = Nothing
+    mPhotosPlaced = 0
+    mPhotosMissed = 0
 
     On Error GoTo Fail
 
@@ -77,6 +88,9 @@ Public Sub GenerateShelfTags()
 
     destFolder = FolderOf(xlsxPath)
     stem = FileStem(xlsxPath)
+
+    mStep = "index photos"
+    If Trim$(PHOTO_FOLDER) <> "" Then Set mPhotoIndex = IndexPngFolder(PHOTO_FOLDER)
 
     mStep = "optimization"
     optPrev = Application.Optimization
@@ -515,6 +529,11 @@ Private Function FillDocument(destDoc As Document, products As Collection, ByVal
     Dim skipped As Long
     Dim firstOnPage As Boolean
     Dim tagW As Double
+    Dim blockW As Double
+    Dim blockH As Double
+    Dim tagX As Double
+    Dim photoPath As String
+    Dim photo As Shape
 
     destDoc.Activate
     destDoc.Unit = cdrInch
@@ -562,12 +581,30 @@ Private Function FillDocument(destDoc As Document, products As Collection, ByVal
         End If
 
         tagW = TagOuterWidthIn(digits)
-        If x > MARGIN_IN And (x + tagW) > (pageW - MARGIN_IN) Then
+        photoPath = ""
+        Set photo = Nothing
+        If Not mPhotoIndex Is Nothing Then
+            photoPath = LookupPhoto(CStr(item("Name")))
+            If photoPath = "" Then
+                mPhotosMissed = mPhotosMissed + 1
+                AddWarning CStr(item("Name")) & ": no matching PNG."
+            End If
+        End If
+        If photoPath <> "" Then
+            blockW = tagW
+            If PHOTO_MAX_IN > blockW Then blockW = PHOTO_MAX_IN
+            blockH = PHOTO_MAX_IN + PHOTO_GAP_IN + TAG_H_IN
+        Else
+            blockW = tagW
+            blockH = TAG_H_IN
+        End If
+
+        If x > MARGIN_IN And (x + blockW) > (pageW - MARGIN_IN) Then
             x = MARGIN_IN
             rowTop = rowTop - rowMaxH - TAG_GAP_IN
             rowMaxH = 0
         End If
-        If rowTop - TAG_H_IN < MARGIN_IN Then
+        If rowTop - blockH < MARGIN_IN Then
             AddLetterPage destDoc
             destDoc.Activate
             pageH = destDoc.ActivePage.SizeHeight
@@ -577,16 +614,28 @@ Private Function FillDocument(destDoc As Document, products As Collection, ByVal
             rowMaxH = 0
         End If
 
+        tagX = x + (blockW - tagW) / 2#
         SplitDescription CStr(item("Name")), line1, line2, line3
-        Set tag = DrawShelfTag(destDoc, x, rowTop - TAG_H_IN, intText, centsText, line1, line2, line3)
+        Set tag = DrawShelfTag(destDoc, tagX, rowTop - blockH, intText, centsText, line1, line2, line3)
         If tag Is Nothing Then
             skipped = skipped + 1
             AddWarning CStr(item("Name")) & ": draw failed."
             GoTo NextProduct
         End If
 
-        x = x + tagW + TAG_GAP_IN
-        If TAG_H_IN > rowMaxH Then rowMaxH = TAG_H_IN
+        If photoPath <> "" Then
+            Set photo = PlaceProductPhoto(destDoc, photoPath, x, rowTop, blockW)
+            If photo Is Nothing Then
+                mPhotosMissed = mPhotosMissed + 1
+                AddWarning CStr(item("Name")) & ": PNG import failed."
+            Else
+                mPhotosPlaced = mPhotosPlaced + 1
+                Set tag = GroupPhotoAndTag(tag, photo)
+            End If
+        End If
+
+        x = x + blockW + TAG_GAP_IN
+        If blockH > rowMaxH Then rowMaxH = blockH
         tagCount = tagCount + 1
 
 NextProduct:
@@ -619,6 +668,173 @@ Private Function TagOuterWidthIn(ByVal digits As Long) As Double
     tagRight = barW
     If descLeft + DESC_W_IN > tagRight Then tagRight = descLeft + DESC_W_IN
     TagOuterWidthIn = tagRight - tagLeft
+End Function
+
+Private Function IndexPngFolder(ByVal folder As String) As Object
+    Dim dict As Object
+    Dim pattern As String
+    Dim fn As String
+    Dim key As String
+    Dim fullPath As String
+
+    folder = Trim$(folder)
+    If folder = "" Then Exit Function
+    If Not FolderExists(folder) Then
+        AddWarning "Photo folder not found: " & folder
+        Exit Function
+    End If
+
+    pattern = folder
+    If Right$(pattern, 1) <> "\" Then pattern = pattern & "\"
+
+    On Error Resume Next
+    Set dict = CreateObject("Scripting.Dictionary")
+    If Err.Number <> 0 Or dict Is Nothing Then
+        Err.Clear
+        On Error GoTo 0
+        AddWarning "Could not create photo index (Scripting.Dictionary)."
+        Exit Function
+    End If
+    Err.Clear
+    On Error GoTo 0
+
+    On Error Resume Next
+    fn = Dir$(pattern & "*.png")
+    If Err.Number <> 0 Then
+        Err.Clear
+        On Error GoTo 0
+        AddWarning "Could not list PNGs in: " & folder
+        Exit Function
+    End If
+    Err.Clear
+    On Error GoTo 0
+
+    Do While fn <> ""
+        key = NormalizePhotoKey(FileStem(fn))
+        If key <> "" Then
+            fullPath = pattern & fn
+            If dict.Exists(key) Then
+                AddWarning "Duplicate PNG after normalize: " & fn
+            Else
+                dict.Add key, fullPath
+            End If
+        End If
+        fn = Dir$
+    Loop
+
+    Set IndexPngFolder = dict
+End Function
+
+Private Function LookupPhoto(ByVal productName As String) As String
+    Dim key As String
+    If mPhotoIndex Is Nothing Then Exit Function
+    key = NormalizePhotoKey(productName)
+    If key = "" Then Exit Function
+    If mPhotoIndex.Exists(key) Then LookupPhoto = CStr(mPhotoIndex(key))
+End Function
+
+Private Function NormalizePhotoKey(ByVal s As String) As String
+    Dim i As Long
+    Dim ch As String
+    Dim acc As String
+
+    s = LCase$(Trim$(s))
+    If Len(s) >= 4 Then
+        If Right$(s, 4) = ".png" Then s = Left$(s, Len(s) - 4)
+    End If
+    s = Replace(s, "_", " ")
+    s = Replace(s, "-", " ")
+
+    acc = ""
+    For i = 1 To Len(s)
+        ch = Mid$(s, i, 1)
+        Select Case ch
+            Case "\", "/", ":", "*", "?", """", "<", ">", "|"
+            Case Else
+                acc = acc & ch
+        End Select
+    Next i
+
+    NormalizePhotoKey = NormalizeSpaces(acc)
+End Function
+
+Private Function PlaceProductPhoto(destDoc As Document, ByVal photoPath As String, ByVal blockLeft As Double, ByVal rowTop As Double, ByVal blockW As Double) As Shape
+    Dim shp As Shape
+    Dim w As Double
+    Dim h As Double
+    Dim longest As Double
+    Dim cx As Double
+    Dim slotBottom As Double
+    Dim errNum As Long
+
+    destDoc.Activate
+    destDoc.Unit = cdrInch
+
+    On Error Resume Next
+    destDoc.ActiveLayer.Import photoPath
+    errNum = Err.Number
+    If errNum = 0 Then Set shp = destDoc.ActiveShape
+    If errNum <> 0 Then Set shp = Nothing
+    Err.Clear
+    On Error GoTo 0
+
+    If shp Is Nothing Then Exit Function
+
+    w = shp.SizeWidth
+    h = shp.SizeHeight
+    If w > h Then
+        longest = w
+    Else
+        longest = h
+    End If
+    If longest <= 0 Then Exit Function
+    shp.SizeWidth = w * PHOTO_MAX_IN / longest
+    shp.SizeHeight = h * PHOTO_MAX_IN / longest
+
+    slotBottom = rowTop - PHOTO_MAX_IN
+    cx = blockLeft + blockW / 2#
+    NudgeShape shp, cx - ((ShapeLeft(shp) + ShapeRight(shp)) / 2#), slotBottom - ShapeBottom(shp)
+    Set PlaceProductPhoto = shp
+End Function
+
+Private Function GroupPhotoAndTag(tag As Shape, photo As Shape) As Shape
+    Dim grouped As Shape
+    Dim errNum As Long
+
+    If photo Is Nothing Then
+        Set GroupPhotoAndTag = tag
+        Exit Function
+    End If
+    If tag Is Nothing Then
+        Set GroupPhotoAndTag = photo
+        Exit Function
+    End If
+
+    On Error Resume Next
+    tag.CreateSelection
+    photo.AddToSelection
+    Set grouped = ActiveSelection.Group
+    errNum = Err.Number
+    Err.Clear
+    On Error GoTo 0
+
+    If errNum <> 0 Or grouped Is Nothing Then
+        Set GroupPhotoAndTag = tag
+    Else
+        Set GroupPhotoAndTag = grouped
+    End If
+End Function
+
+Private Function FolderExists(ByVal path As String) As Boolean
+    Dim p As String
+    p = Trim$(path)
+    If p = "" Then Exit Function
+    If Right$(p, 1) = "\" Then p = Left$(p, Len(p) - 1)
+    On Error Resume Next
+    FolderExists = ((GetAttr(p) And vbDirectory) = vbDirectory)
+    If Err.Number <> 0 Then FolderExists = False
+    Err.Clear
+    On Error GoTo 0
 End Function
 
 ' Map a local millimetre X from the tags.cdr bar path onto the destination bar box (inches).
@@ -1168,6 +1384,9 @@ Private Function BuildSummary(ByVal frenteCount As Long, ByVal versoCount As Lon
     s = s & "Verso: " & CStr(versoCount) & vbCrLf
     If skippedDigits > 0 Then
         s = s & "Skipped (4+ digits or missing variant): " & CStr(skippedDigits) & vbCrLf
+    End If
+    If Trim$(PHOTO_FOLDER) <> "" Then
+        s = s & "Photos: " & CStr(mPhotosPlaced) & " placed, " & CStr(mPhotosMissed) & " missed" & vbCrLf
     End If
     s = s & vbCrLf & destFolder & stem & "-frente.cdr" & vbCrLf
     s = s & destFolder & stem & "-verso.cdr"
