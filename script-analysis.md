@@ -177,8 +177,8 @@ Listed so they are not mixed into a "no behavior change" refactor:
 ## 8. Suggested order
 
 1. ✅ **Done — §2 dead code + §6 stale references** — zero risk, immediate clarity. (Also corrected the `TAG_H_IN` / `BAR_H_IN` mm comments.)
-2. ✅ **Done — §5.1 unzip race, §5.2, §5.3** — prevents intermittent failures. Not yet validated in CorelDRAW.
-3. **§4.1 + §4.2 + §4.3** — largest speed gain, pure VBA, easy to diff.
+2. ✅ **Done — §5.1 unzip race, §5.2, §5.3** — prevents intermittent failures. Validated in CorelDRAW (same output as before).
+3. ✅ **Done — §4.1 + §4.2 + §4.3** — largest speed gain, pure VBA, easy to diff. `LookupByContainment` classifies Excel tokens once (`SplitExcelTokens`); each `PhotoRec` stores its significant tokens (`SigBlob`) at index time; shared strings are a `String()` array; `ReadRowABC` reads A/B/C in one pass. Validated in CorelDRAW (same output as before).
 4. **§3 duplication** — smaller, more readable code.
 5. **§4.4 / §4.5 Optimization and ShapeRange** — measure in CorelDRAW, keep only if output is identical.
 

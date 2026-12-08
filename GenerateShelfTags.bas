@@ -50,6 +50,7 @@ Private Type PhotoRec
     Key As String
     FileName As String
     TokenBlob As String
+    SigBlob As String
     SizeBlob As String
     FileStamp As Double
 End Type
@@ -189,7 +190,11 @@ End Function
 
 Private Function ReadProductsFromXlsx(ByVal xlsxPath As String) As Collection
     Dim unpackDir As String
-    Dim strings As Collection
+    Dim strings() As String
+    Dim stringCount As Long
+    Dim rawA As String
+    Dim rawB As String
+    Dim rawC As String
     Dim sheetPath As String
     Dim sheetXml As Object
     Dim rowNodes As Object
@@ -206,7 +211,7 @@ Private Function ReadProductsFromXlsx(ByVal xlsxPath As String) As Collection
     Dim r As Long
 
     unpackDir = UnzipXlsx(xlsxPath)
-    Set strings = LoadSharedStrings(unpackDir & "\xl\sharedStrings.xml")
+    stringCount = LoadSharedStrings(unpackDir & "\xl\sharedStrings.xml", strings)
     sheetPath = unpackDir & "\xl\worksheets\sheet1.xml"
     If Dir$(sheetPath) = "" Then
         Err.Raise 513, , "sheet1.xml was not found inside the workbook."
@@ -218,9 +223,10 @@ Private Function ReadProductsFromXlsx(ByVal xlsxPath As String) As Collection
 
     For Each rowNode In rowNodes
         r = CLng(Val("0" & XmlAttr(rowNode, "r")))
-        colA = NormalizeSpaces(CellFromRow(rowNode, "A", strings))
-        colB = NormalizeSpaces(CellFromRow(rowNode, "B", strings))
-        colC = NormalizeSpaces(UCase$(CellFromRow(rowNode, "C", strings)))
+        ReadRowABC rowNode, strings, stringCount, rawA, rawB, rawC
+        colA = NormalizeSpaces(rawA)
+        colB = NormalizeSpaces(rawB)
+        colC = NormalizeSpaces(UCase$(rawC))
         bText = colB
 
         If colA = "" And bText = "" And colC = "" Then
@@ -385,32 +391,33 @@ Private Sub DeleteUnzipRoot()
     End If
 End Sub
 
-Private Function LoadSharedStrings(ByVal path As String) As Collection
+' Fill strings(0..n-1) with the shared string table (index = <v> of t="s" cells). Returns n.
+' An array instead of a Collection: indexed Collection reads walk the list.
+Private Function LoadSharedStrings(ByVal path As String, ByRef strings() As String) As Long
     Dim xml As Object
     Dim nodes As Object
     Dim si As Object
     Dim tNodes As Object
     Dim tNode As Object
     Dim acc As String
-    Dim list As Collection
+    Dim n As Long
 
-    Set list = New Collection
-    If Dir$(path) = "" Then
-        Set LoadSharedStrings = list
-        Exit Function
-    End If
+    If Dir$(path) = "" Then Exit Function
 
     Set xml = LoadXmlFile(path)
     Set nodes = xml.SelectNodes("/m:sst/m:si")
+    If nodes.Length = 0 Then Exit Function
+    ReDim strings(0 To nodes.Length - 1)
     For Each si In nodes
         acc = ""
         Set tNodes = si.SelectNodes(".//m:t")
         For Each tNode In tNodes
             acc = acc & tNode.Text
         Next tNode
-        list.Add acc
+        strings(n) = acc
+        n = n + 1
     Next si
-    Set LoadSharedStrings = list
+    LoadSharedStrings = n
 End Function
 
 Private Function LoadXmlFile(ByVal path As String) As Object
@@ -434,39 +441,55 @@ Private Function LoadXmlFile(ByVal path As String) As Object
     Set LoadXmlFile = xml
 End Function
 
-Private Function CellFromRow(rowNode As Object, ByVal colLetter As String, strings As Collection) As String
-    Dim c As Object
-    Dim ref As String
+' Read columns A, B and C of one <row> in a single pass. For each column the first
+' matching <c> wins (even if it has no value), as before.
+Private Sub ReadRowABC(rowNode As Object, strings() As String, ByVal stringCount As Long, ByRef a As String, ByRef b As String, ByRef c As String)
+    Dim cell As Object
+    Dim col As String
+    Dim gotA As Boolean
+    Dim gotB As Boolean
+    Dim gotC As Boolean
+
+    a = ""
+    b = ""
+    c = ""
+    For Each cell In rowNode.SelectNodes("m:c")
+        col = CellColumn(XmlAttr(cell, "r"))
+        If col = "A" And Not gotA Then
+            a = CellValue(cell, strings, stringCount)
+            gotA = True
+        ElseIf col = "B" And Not gotB Then
+            b = CellValue(cell, strings, stringCount)
+            gotB = True
+        ElseIf col = "C" And Not gotC Then
+            c = CellValue(cell, strings, stringCount)
+            gotC = True
+        End If
+        If gotA And gotB And gotC Then Exit For
+    Next cell
+End Sub
+
+Private Function CellValue(cell As Object, strings() As String, ByVal stringCount As Long) As String
     Dim t As String
     Dim vNode As Object
     Dim idx As Long
     Dim inlineNode As Object
 
-    For Each c In rowNode.SelectNodes("m:c")
-        ref = XmlAttr(c, "r")
-        If CellColumn(ref) = colLetter Then
-            t = XmlAttr(c, "t")
-            If t = "s" Then
-                Set vNode = c.SelectSingleNode("m:v")
-                If Not vNode Is Nothing Then
-                    idx = CLng(Val(vNode.Text)) + 1
-                    If idx >= 1 And idx <= strings.Count Then
-                        CellFromRow = CStr(strings(idx))
-                    End If
-                End If
-            ElseIf t = "inlineStr" Then
-                Set inlineNode = c.SelectSingleNode(".//m:t")
-                If Not inlineNode Is Nothing Then CellFromRow = inlineNode.Text
-            ElseIf t = "str" Then
-                Set vNode = c.SelectSingleNode("m:v")
-                If Not vNode Is Nothing Then CellFromRow = vNode.Text
-            Else
-                Set vNode = c.SelectSingleNode("m:v")
-                If Not vNode Is Nothing Then CellFromRow = vNode.Text
-            End If
-            Exit Function
+    t = XmlAttr(cell, "t")
+    If t = "s" Then
+        Set vNode = cell.SelectSingleNode("m:v")
+        If Not vNode Is Nothing Then
+            idx = CLng(Val(vNode.Text))
+            If idx >= 0 And idx < stringCount Then CellValue = strings(idx)
         End If
-    Next c
+    ElseIf t = "inlineStr" Then
+        Set inlineNode = cell.SelectSingleNode(".//m:t")
+        If Not inlineNode Is Nothing Then CellValue = inlineNode.Text
+    Else
+        ' "str", "n", "b" and untyped cells: raw <v> text.
+        Set vNode = cell.SelectSingleNode("m:v")
+        If Not vNode Is Nothing Then CellValue = vNode.Text
+    End If
 End Function
 
 Private Function XmlAttr(node As Object, ByVal attrName As String) As String
@@ -869,6 +892,17 @@ Private Function LookupByContainment(ByVal excelBlob As String, ByVal excelSize 
     Dim tieName As String
     Dim sizeMissName As String
     Dim better As Boolean
+    Dim reqPads() As String
+    Dim optPads() As String
+    Dim reqCount As Long
+    Dim optCount As Long
+    Dim photoBlob As String
+    Dim contained As Boolean
+    Dim k As Long
+
+    ' Classify the Excel tokens once; the loop below runs for every indexed photo.
+    SplitExcelTokens excelBlob, reqPads, reqCount, optPads, optCount
+    If reqCount = 0 Then Exit Function
 
     bestExtra = 2147483647
     bestMissing = 2147483647
@@ -881,12 +915,23 @@ Private Function LookupByContainment(ByVal excelBlob As String, ByVal excelSize 
     sizeMissName = ""
 
     For i = 1 To mPhotoCount
-        If ExcelTokensContained(excelBlob, mPhotos(i).TokenBlob) Then
+        photoBlob = mPhotos(i).TokenBlob
+        contained = True
+        For k = 0 To reqCount - 1
+            If InStr(photoBlob, reqPads(k)) = 0 Then
+                contained = False
+                Exit For
+            End If
+        Next k
+        If contained Then
             If Not SizeSetsAgree(excelSize, mPhotos(i).SizeBlob) Then
                 If sizeMissName = "" Then sizeMissName = mPhotos(i).FileName
             Else
-                extra = CountExtraPhotoTokens(excelBlob, mPhotos(i).TokenBlob)
-                missingOpt = CountMissingOptionalTokens(excelBlob, mPhotos(i).TokenBlob)
+                extra = CountExtraSignificant(excelBlob, mPhotos(i).SigBlob)
+                missingOpt = 0
+                For k = 0 To optCount - 1
+                    If InStr(photoBlob, optPads(k)) = 0 Then missingOpt = missingOpt + 1
+                Next k
                 klen = Len(mPhotos(i).Key)
                 stamp = mPhotos(i).FileStamp
                 better = False
@@ -1263,26 +1308,30 @@ Private Function SizeNumberOf(ByVal tok As String) As String
     SizeNumberOf = acc
 End Function
 
-Private Function ExcelTokensContained(ByVal excelBlob As String, ByVal photoBlob As String) As Boolean
+' Split an Excel token blob into padded (" tok ") required and optional tokens, keeping order and duplicates.
+Private Sub SplitExcelTokens(ByVal excelBlob As String, ByRef reqPads() As String, ByRef reqCount As Long, ByRef optPads() As String, ByRef optCount As Long)
     Dim parts() As String
     Dim i As Long
     Dim tok As String
-    Dim required As Long
 
+    reqCount = 0
+    optCount = 0
     excelBlob = Trim$(excelBlob)
-    If excelBlob = "" Then Exit Function
+    If excelBlob = "" Then Exit Sub
     parts = Split(excelBlob, " ")
-    required = 0
+    ReDim reqPads(0 To UBound(parts))
+    ReDim optPads(0 To UBound(parts))
     For i = 0 To UBound(parts)
         tok = parts(i)
         If IsRequiredExcelToken(tok) Then
-            required = required + 1
-            If InStr(photoBlob, " " & tok & " ") = 0 Then Exit Function
+            reqPads(reqCount) = " " & tok & " "
+            reqCount = reqCount + 1
+        ElseIf IsOptionalExcelToken(tok) Then
+            optPads(optCount) = " " & tok & " "
+            optCount = optCount + 1
         End If
     Next i
-    If required = 0 Then Exit Function
-    ExcelTokensContained = True
-End Function
+End Sub
 
 Private Function SizeSetsAgree(ByVal excelSize As String, ByVal photoSize As String) As Boolean
     Dim parts() As String
@@ -1314,24 +1363,43 @@ Private Function SizeSetsAgree(ByVal excelSize As String, ByVal photoSize As Str
     SizeSetsAgree = True
 End Function
 
-Private Function CountExtraPhotoTokens(ByVal excelBlob As String, ByVal photoBlob As String) As Long
+' Photo tokens that count as "extra" when absent from the Excel name (not stopword / promo / optional).
+' Built once per photo at index time; keeps order and duplicates. Returns " a b " or " ".
+Private Function PhotoSignificantBlob(ByVal tokenBlob As String) As String
     Dim parts() As String
     Dim i As Long
     Dim tok As String
+    Dim acc As String
+
+    acc = " "
+    tokenBlob = Trim$(tokenBlob)
+    If tokenBlob <> "" Then
+        parts = Split(tokenBlob, " ")
+        For i = 0 To UBound(parts)
+            tok = parts(i)
+            If tok <> "" Then
+                If Not IsStopword(tok) And Not IsPromoToken(tok) And Not IsOptionalExcelToken(tok) Then
+                    acc = acc & tok & " "
+                End If
+            End If
+        Next i
+    End If
+    PhotoSignificantBlob = acc
+End Function
+
+' Count significant photo tokens (see PhotoSignificantBlob) missing from the Excel blob.
+Private Function CountExtraSignificant(ByVal excelBlob As String, ByVal sigBlob As String) As Long
+    Dim parts() As String
+    Dim i As Long
     Dim n As Long
 
-    photoBlob = Trim$(photoBlob)
-    If photoBlob = "" Then Exit Function
-    parts = Split(photoBlob, " ")
+    sigBlob = Trim$(sigBlob)
+    If sigBlob = "" Then Exit Function
+    parts = Split(sigBlob, " ")
     For i = 0 To UBound(parts)
-        tok = parts(i)
-        If tok <> "" Then
-            If Not IsStopword(tok) And Not IsPromoToken(tok) And Not IsOptionalExcelToken(tok) Then
-                If InStr(excelBlob, " " & tok & " ") = 0 Then n = n + 1
-            End If
-        End If
+        If InStr(excelBlob, " " & parts(i) & " ") = 0 Then n = n + 1
     Next i
-    CountExtraPhotoTokens = n
+    CountExtraSignificant = n
 End Function
 
 Private Function IsRequiredExcelToken(ByVal tok As String) As Boolean
@@ -1349,24 +1417,6 @@ Private Function IsOptionalExcelToken(ByVal tok As String) As Boolean
     ElseIf tok = "inteiro" Or tok = "inteira" Then
         IsOptionalExcelToken = True
     End If
-End Function
-
-Private Function CountMissingOptionalTokens(ByVal excelBlob As String, ByVal photoBlob As String) As Long
-    Dim parts() As String
-    Dim i As Long
-    Dim tok As String
-    Dim n As Long
-
-    excelBlob = Trim$(excelBlob)
-    If excelBlob = "" Then Exit Function
-    parts = Split(excelBlob, " ")
-    For i = 0 To UBound(parts)
-        tok = parts(i)
-        If IsOptionalExcelToken(tok) Then
-            If InStr(photoBlob, " " & tok & " ") = 0 Then n = n + 1
-        End If
-    Next i
-    CountMissingOptionalTokens = n
 End Function
 
 Private Function CountRequiredExcelTokens(ByVal excelBlob As String) As Long
@@ -1416,6 +1466,7 @@ Private Sub AssignPhotoRec(ByRef rec As PhotoRec, ByVal fullPath As String, ByVa
     rec.FileName = fn
     rec.Key = key
     rec.TokenBlob = tokenBlob
+    rec.SigBlob = PhotoSignificantBlob(tokenBlob)
     rec.SizeBlob = sizeBlob
     rec.FileStamp = stamp
 End Sub
