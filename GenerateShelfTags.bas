@@ -45,6 +45,11 @@ Private Const PHOTO_FOLDER As String = "C:\scripts\fotos"
 Private Const PHOTO_MAX_IN As Double = 1.18110236220472    ' 30 mm longest side
 Private Const PHOTO_GAP_IN As Double = 0.0590551181102362  ' 1.5 mm above tag
 
+' Speed switches. Set either to False to go back to the previous (slower) behavior
+' if the output ever differs: Optimization stays off and grouping uses the selection.
+Private Const USE_OPTIMIZATION As Boolean = True
+Private Const USE_SHAPERANGE_GROUP As Boolean = True
+
 Private Type PhotoRec
     Path As String
     Key As String
@@ -75,6 +80,9 @@ Public Sub GenerateShelfTags()
     Dim skippedDigits As Long
     Dim destFrente As Document
     Dim destVerso As Document
+    Dim tStart As Single
+    Dim tMark As Single
+    Dim timing As String
 
     Set mWarnings = New Collection
     mStep = "start"
@@ -89,8 +97,11 @@ Public Sub GenerateShelfTags()
     xlsxPath = PickExcelFile()
     If xlsxPath = "" Then Exit Sub
 
+    tStart = Timer
+    tMark = tStart
     mStep = "read workbook"
     Set products = ReadProductsFromXlsx(xlsxPath)
+    LapTime timing, "read", tMark
 
     If products.Count = 0 Then
         MsgBox "No product rows found in the workbook.", vbExclamation, "Shelf tags"
@@ -102,13 +113,14 @@ Public Sub GenerateShelfTags()
 
     mStep = "index photos"
     If Trim$(PHOTO_FOLDER) <> "" Then Set mPhotoIndex = IndexPngFolder(PHOTO_FOLDER)
+    LapTime timing, "photo index", tMark
 
-    ' Optimization is deliberately OFF while drawing: Import -> ActiveShape and the
-    ' selection-based grouping are only known to work this way (see script-analysis.md 4.4).
+    ' Optimization skips screen redraws while drawing (big speed-up). USE_OPTIMIZATION = False
+    ' restores the previous behavior (always off) if Import / grouping misbehave with it on.
     mStep = "optimization"
     optPrev = Application.Optimization
     optSaved = True
-    Application.Optimization = False
+    Application.Optimization = USE_OPTIMIZATION
 
     mStep = "create frente document"
     Set destFrente = NewLetterDocument()
@@ -116,6 +128,7 @@ Public Sub GenerateShelfTags()
     skippedDigits = skippedDigits + FillDocument(destFrente, products, "FRENTE", frenteCount)
     mStep = "save frente"
     SaveCdr destFrente, destFolder & stem & "-frente.cdr"
+    LapTime timing, "frente", tMark
 
     mStep = "create verso document"
     Set destVerso = NewLetterDocument()
@@ -123,8 +136,13 @@ Public Sub GenerateShelfTags()
     skippedDigits = skippedDigits + FillDocument(destVerso, products, "VERSO", versoCount)
     mStep = "save verso"
     SaveCdr destVerso, destFolder & stem & "-verso.cdr"
+    LapTime timing, "verso", tMark
 
     Application.Optimization = optPrev
+    RefreshScreen
+    ' Timing goes to the VBA Immediate window (Ctrl+G) only; the operator message is unchanged.
+    Debug.Print "GenerateShelfTags " & Format$(Now, "yyyy-mm-dd hh:nn:ss") & _
+                " | total " & Format$(TimerDiff(tStart), "0.00") & " s" & timing
 
     MsgBox BuildSummary(frenteCount, versoCount, skippedDigits, destFolder, stem), vbInformation, "Shelf tags"
     Exit Sub
@@ -140,6 +158,7 @@ Fail:
     errStep = mStep
     On Error Resume Next
     If optSaved Then Application.Optimization = optPrev
+    RefreshScreen
     DeleteUnzipRoot
     Err.Clear
     MsgBox "Step: " & errStep & vbCrLf & _
@@ -366,6 +385,21 @@ Private Sub PauseSeconds(ByVal seconds As Single)
     Do While TimerDiff(t0) < seconds
         DoEvents
     Loop
+End Sub
+
+' Append " | label x.xx s" to acc and restart the lap clock.
+Private Sub LapTime(ByRef acc As String, ByVal label As String, ByRef tMark As Single)
+    acc = acc & " | " & label & " " & Format$(TimerDiff(tMark), "0.00") & " s"
+    tMark = Timer
+End Sub
+
+' Repaint after running with Application.Optimization = True.
+Private Sub RefreshScreen()
+    On Error Resume Next
+    Application.Refresh
+    If Not ActiveWindow Is Nothing Then ActiveWindow.Refresh
+    Err.Clear
+    On Error GoTo 0
 End Sub
 
 Private Function TimerDiff(ByVal t0 As Single) As Single
@@ -1419,9 +1453,7 @@ Private Function PlaceProductPhoto(destDoc As Document, ByVal photoPath As Strin
     Dim slotBottom As Double
     Dim errNum As Long
 
-    destDoc.Activate
-    destDoc.Unit = cdrInch
-
+    ' destDoc is already active with inch units (FillDocument / StartNewPage).
     On Error Resume Next
     destDoc.ActiveLayer.Import photoPath
     errNum = Err.Number
@@ -1452,6 +1484,7 @@ End Function
 Private Function GroupPhotoAndTag(tag As Shape, photo As Shape) As Shape
     Dim grouped As Shape
     Dim errNum As Long
+    Dim pair As Collection
 
     If photo Is Nothing Then
         Set GroupPhotoAndTag = tag
@@ -1462,6 +1495,16 @@ Private Function GroupPhotoAndTag(tag As Shape, photo As Shape) As Shape
         Exit Function
     End If
 
+    Set pair = New Collection
+    pair.Add tag
+    pair.Add photo
+    Set grouped = GroupViaRange(pair)
+    If Not grouped Is Nothing Then
+        Set GroupPhotoAndTag = grouped
+        Exit Function
+    End If
+
+    ' Fallback: selection-based grouping (previous behavior).
     On Error Resume Next
     tag.CreateSelection
     photo.AddToSelection
@@ -1564,8 +1607,7 @@ Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As
     Dim txt As String
     Dim lineBottom As Double
 
-    destDoc.Activate
-    destDoc.Unit = cdrInch
+    ' destDoc is already active with inch units (FillDocument / StartNewPage).
     Set lyr = destDoc.ActiveLayer
     Set parts = New Collection
 
@@ -1677,13 +1719,43 @@ Private Sub NudgeShape(shp As Shape, ByVal dx As Double, ByVal dy As Double)
     On Error GoTo 0
 End Sub
 
+' Group shapes through a ShapeRange (no selection churn). Returns Nothing when the
+' ShapeRange route is not available or fails, so callers can fall back to the selection.
+Private Function GroupViaRange(parts As Collection) As Shape
+    Dim sr As ShapeRange
+    Dim grouped As Shape
+    Dim i As Long
+
+    If Not USE_SHAPERANGE_GROUP Then Exit Function
+    On Error Resume Next
+    Set sr = Application.CreateShapeRange
+    If Err.Number = 0 And Not sr Is Nothing Then
+        For i = 1 To parts.Count
+            sr.Add parts(i)
+        Next i
+        If Err.Number = 0 Then Set grouped = sr.Group
+    End If
+    If Err.Number <> 0 Then Set grouped = Nothing
+    Err.Clear
+    On Error GoTo 0
+    Set GroupViaRange = grouped
+End Function
+
 Private Function GroupParts(parts As Collection) As Shape
     Dim i As Long
+    Dim grouped As Shape
     If parts.Count = 0 Then Exit Function
     If parts.Count = 1 Then
         Set GroupParts = parts(1)
         Exit Function
     End If
+    Set grouped = GroupViaRange(parts)
+    If Not grouped Is Nothing Then
+        Set GroupParts = grouped
+        Exit Function
+    End If
+
+    ' Fallback: selection-based grouping (previous behavior).
     parts(1).CreateSelection
     For i = 2 To parts.Count
         parts(i).AddToSelection
@@ -1736,7 +1808,6 @@ End Sub
 
 Private Sub PlaceSeparator(doc As Document, ByVal dept As String, ByVal x As Double, ByVal rowTop As Double)
     Dim t As Shape
-    doc.Activate
     Set t = doc.ActiveLayer.CreateArtisticText(x, rowTop - 0.28, "[ " & dept & " ]")
     On Error Resume Next
     t.Text.Story.Font = "Arial"
