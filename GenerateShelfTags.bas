@@ -3,7 +3,7 @@ Option Explicit
 
 ' Generate supermarket shelf tags from a weekly Excel list.
 ' Draws tags (red price bar + description lines) into two new documents (frente / verso).
-' Geometry and type sizes follow tags.cdr (see tags-cdr-analysis.md). Document units are inches.
+' Geometry and type sizes follow tags.cdr (visual reference only). Document units are inches.
 
 Private Const MARGIN_IN As Double = 0.4
 Private Const TAG_GAP_IN As Double = 0.25
@@ -15,9 +15,8 @@ Private Const WRAP_MAX As Long = 16
 Private Const PROMO_LEN As Long = 40
 
 ' Tag envelope: 23.45 mm tall (bar +10% vs tags.cdr). Width is max(bar, description).
-Private Const TAG_H_IN As Double = 0.922677165354331     ' 23.45 mm
-Private Const PAD_TOP_IN As Double = 0.0366141732283465  ' 0.93 mm above bar
-Private Const BAR_H_IN As Double = 0.483307086614173     ' 12.28 mm (+10%)
+Private Const TAG_H_IN As Double = 0.922677165354331     ' 23.436 mm
+Private Const BAR_H_IN As Double = 0.483307086614173     ' 12.276 mm (+10%)
 Private Const GAP_BAR_DESC_IN As Double = 0.0925196850393701 ' 2.35 mm
 Private Const DESC_H_IN As Double = 0.310629921259843    ' 7.89 mm
 Private Const DESC_W_IN As Double = 0.943307086614173    ' 23.96 mm
@@ -56,7 +55,6 @@ Private Type PhotoRec
 End Type
 
 Private mWarnings As Collection
-Private mMissingChildLogged As Boolean
 Private mStep As String
 Private mPhotoIndex As Object
 Private mPhotoKeyIx As Object
@@ -71,6 +69,7 @@ Public Sub GenerateShelfTags()
     Dim destFolder As String
     Dim stem As String
     Dim optPrev As Boolean
+    Dim optSaved As Boolean
     Dim frenteCount As Long
     Dim versoCount As Long
     Dim skippedDigits As Long
@@ -78,7 +77,6 @@ Public Sub GenerateShelfTags()
     Dim destVerso As Document
 
     Set mWarnings = New Collection
-    mMissingChildLogged = False
     mStep = "start"
     Set mPhotoIndex = Nothing
     Set mPhotoKeyIx = Nothing
@@ -108,6 +106,7 @@ Public Sub GenerateShelfTags()
 
     mStep = "optimization"
     optPrev = Application.Optimization
+    optSaved = True
     Application.Optimization = False
 
     mStep = "create frente document"
@@ -139,7 +138,9 @@ Fail:
     errSrc = Err.Source
     errStep = mStep
     On Error Resume Next
-    Application.Optimization = False
+    If optSaved Then Application.Optimization = optPrev
+    DeleteUnzipRoot
+    Err.Clear
     MsgBox "Step: " & errStep & vbCrLf & _
            "Error " & CStr(errNum) & ": " & errDesc & vbCrLf & _
            errSrc, vbCritical, "Shelf tags"
@@ -249,7 +250,7 @@ Private Function ReadProductsFromXlsx(ByVal xlsxPath As String) As Collection
     Next rowNode
 
     On Error Resume Next
-    DeleteFolder unpackDir
+    DeleteUnzipRoot
     Err.Clear
     On Error GoTo 0
 
@@ -265,9 +266,16 @@ Private Function UnzipXlsx(ByVal xlsxPath As String) As String
     Dim vZip As Variant
     Dim vDest As Variant
     Dim t0 As Single
+    Dim sheetPath As String
+    Dim sharedPath As String
+    Dim needShared As Boolean
+    Dim sheetLen As Long
+    Dim sharedLen As Long
+    Dim prevSheetLen As Long
+    Dim prevSharedLen As Long
 
     Set fso = CreateObject("Scripting.FileSystemObject")
-    rootDir = fso.GetSpecialFolder(2) & "\corel-shelf-tags"
+    rootDir = UnzipRootDir()
     If fso.FolderExists(rootDir) Then
         On Error Resume Next
         fso.DeleteFolder rootDir, True
@@ -283,18 +291,78 @@ Private Function UnzipXlsx(ByVal xlsxPath As String) As String
     Set shApp = CreateObject("Shell.Application")
     vZip = zipPath
     vDest = extractDir
+    ' Only wait for sharedStrings.xml when the archive really has it (detection failure = do not wait).
+    needShared = ZipHasEntry(shApp, zipPath & "\xl", "sharedStrings.xml")
     shApp.Namespace(vDest).CopyHere shApp.Namespace(vZip).Items, 20
 
+    ' CopyHere is asynchronous: wait until the needed parts exist and their size stops changing.
+    sheetPath = extractDir & "\xl\worksheets\sheet1.xml"
+    sharedPath = extractDir & "\xl\sharedStrings.xml"
+    prevSheetLen = -1
+    prevSharedLen = -1
     t0 = Timer
-    Do While Dir$(extractDir & "\xl\worksheets\sheet1.xml") = ""
-        If TimerDiff(t0) > 20 Then
-            Err.Raise 513, , "Could not unzip the .xlsx file (waited for sheet1.xml)."
+    Do
+        sheetLen = FileLength(sheetPath)
+        If needShared Then
+            sharedLen = FileLength(sharedPath)
+        Else
+            sharedLen = 0
         End If
-        DoEvents
+        If sheetLen > 0 And sharedLen >= 0 And sheetLen = prevSheetLen And sharedLen = prevSharedLen Then
+            If Not needShared Or sharedLen > 0 Then Exit Do
+        End If
+        prevSheetLen = sheetLen
+        prevSharedLen = sharedLen
+        If TimerDiff(t0) > 20 Then
+            Err.Raise 513, , "Could not unzip the .xlsx file (waited for sheet1.xml / sharedStrings.xml)."
+        End If
+        PauseSeconds 0.2
     Loop
 
     UnzipXlsx = extractDir
 End Function
+
+Private Function UnzipRootDir() As String
+    Dim fso As Object
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    UnzipRootDir = fso.GetSpecialFolder(2) & "\corel-shelf-tags"
+End Function
+
+' True when folderPath (a path inside a .zip, e.g. "C:\...\book.zip\xl") lists itemName.
+Private Function ZipHasEntry(shApp As Object, ByVal folderPath As String, ByVal itemName As String) As Boolean
+    Dim ns As Object
+    Dim it As Object
+    Dim vPath As Variant
+    On Error Resume Next
+    vPath = folderPath
+    Set ns = shApp.Namespace(vPath)
+    If Not ns Is Nothing Then
+        Set it = ns.ParseName(itemName)
+        ZipHasEntry = Not (it Is Nothing)
+    End If
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+' File size in bytes, or -1 when the file is missing or still locked.
+Private Function FileLength(ByVal path As String) As Long
+    Dim n As Long
+    n = -1
+    On Error Resume Next
+    If Dir$(path) <> "" Then n = FileLen(path)
+    If Err.Number <> 0 Then n = -1
+    Err.Clear
+    On Error GoTo 0
+    FileLength = n
+End Function
+
+Private Sub PauseSeconds(ByVal seconds As Single)
+    Dim t0 As Single
+    t0 = Timer
+    Do While TimerDiff(t0) < seconds
+        DoEvents
+    Loop
+End Sub
 
 Private Function TimerDiff(ByVal t0 As Single) As Single
     Dim t1 As Single
@@ -306,11 +374,14 @@ Private Function TimerDiff(ByVal t0 As Single) As Single
     End If
 End Function
 
-Private Sub DeleteFolder(ByVal path As String)
+' Delete the whole temp unzip root (book.zip + unpack folder).
+Private Sub DeleteUnzipRoot()
     Dim fso As Object
+    Dim rootDir As String
     Set fso = CreateObject("Scripting.FileSystemObject")
-    If fso.FolderExists(path) Then
-        fso.DeleteFolder fso.GetParentFolderName(path), True
+    rootDir = UnzipRootDir()
+    If fso.FolderExists(rootDir) Then
+        fso.DeleteFolder rootDir, True
     End If
 End Sub
 
@@ -417,14 +488,6 @@ Private Function CellColumn(ByVal ref As String) As String
     Next i
 End Function
 
-Private Function CellText(ByVal v As Variant) As String
-    If IsEmpty(v) Or IsNull(v) Then
-        CellText = ""
-    Else
-        CellText = Trim$(CStr(v))
-    End If
-End Function
-
 Private Function IsHeaderRow(ByVal colA As String, ByVal bText As String, ByVal colC As String) As Boolean
     Dim uB As String
     uB = UCase$(bText)
@@ -463,53 +526,6 @@ Private Function TryPrice(ByVal v As Variant, ByRef price As Double) As Boolean
     If dots > 1 Then Exit Function
     price = Val(t)
     TryPrice = True
-End Function
-
-Private Function ResolveTemplatePath(ByVal xlsxPath As String) As String
-    Dim folder As String
-    Dim candidate As String
-    Dim d As Document
-
-    folder = FolderOf(xlsxPath)
-    candidate = folder & "tags.cdr"
-    If FileExists(candidate) Then
-        ResolveTemplatePath = candidate
-        Exit Function
-    End If
-
-    candidate = "C:\scripts\tags.cdr"
-    If FileExists(candidate) Then
-        ResolveTemplatePath = candidate
-        Exit Function
-    End If
-
-    If Documents.Count > 0 Then
-        Set d = ActiveDocument
-        If LCase$(FileNameOnly(d.FullFileName)) = "tags.cdr" Then
-            ResolveTemplatePath = d.FullFileName
-            Exit Function
-        End If
-    End If
-
-    On Error Resume Next
-    candidate = Application.GetFileBox("CorelDRAW (*.cdr)|*.cdr", "cdr", 0, "Select tags.cdr template")
-    Err.Clear
-    On Error GoTo 0
-    If LCase$(FileNameOnly(candidate)) = "tags.cdr" Then
-        ResolveTemplatePath = candidate
-    ElseIf candidate <> "" Then
-        ResolveTemplatePath = candidate
-    End If
-End Function
-
-Private Function FindOpenDocument(ByVal path As String) As Document
-    Dim d As Document
-    For Each d In Documents
-        If LCase$(d.FullFileName) = LCase$(path) Then
-            Set FindOpenDocument = d
-            Exit Function
-        End If
-    Next d
 End Function
 
 Private Function NewLetterDocument() As Document
@@ -1791,32 +1807,6 @@ Private Function FindNamedIn(root As Shape, ByVal shapeName As String) As Shape
     On Error GoTo 0
 End Function
 
-Private Function FindChildNamed(grp As Shape, ByVal childName As String) As Shape
-    Dim s As Shape
-    On Error Resume Next
-    If grp.Shapes.Count = 0 Then
-        Err.Clear
-        On Error GoTo 0
-        Exit Function
-    End If
-    For Each s In grp.Shapes
-        If StrComp(s.Name, childName, vbTextCompare) = 0 Then
-            Set FindChildNamed = s
-            Err.Clear
-            On Error GoTo 0
-            Exit Function
-        End If
-        Set FindChildNamed = FindChildNamed(s, childName)
-        If Not FindChildNamed Is Nothing Then
-            Err.Clear
-            On Error GoTo 0
-            Exit Function
-        End If
-    Next s
-    Err.Clear
-    On Error GoTo 0
-End Function
-
 Private Sub CollectChildNames(root As Shape, ByVal prefix As String, ByRef acc As String)
     Dim s As Shape
     On Error Resume Next
@@ -1830,17 +1820,6 @@ Private Sub CollectChildNames(root As Shape, ByVal prefix As String, ByRef acc A
     Next s
     Err.Clear
 End Sub
-
-Private Function TagVariantName(ByVal digits As Long) As String
-    Select Case digits
-        Case 1
-            TagVariantName = "tag-3"
-        Case 2
-            TagVariantName = "tag-2"
-        Case Else
-            TagVariantName = "tag-1"
-    End Select
-End Function
 
 Private Sub SplitPrice(ByVal price As Double, ByRef intText As String, ByRef centsText As String, ByRef digits As Long)
     Dim centsTotal As Long
@@ -2016,22 +1995,46 @@ Private Function FileNameOnly(ByVal path As String) As String
     End If
 End Function
 
-Private Function FileExists(ByVal path As String) As Boolean
-    If path = "" Then Exit Function
-    FileExists = (Dir$(path) <> "")
-End Function
-
 Private Sub AddWarning(ByVal msg As String)
     If mWarnings Is Nothing Then Set mWarnings = New Collection
     mWarnings.Add msg
 End Sub
 
+' Save over path, but keep the previous file as path.bak until SaveAs succeeds.
+' On failure the old file is put back and the original error is raised.
 Private Sub SaveCdr(doc As Document, ByVal path As String)
+    Dim bakPath As String
+    Dim errNum As Long
+    Dim errDesc As String
+    Dim errSrc As String
+
+    bakPath = path & ".bak"
     On Error Resume Next
-    Kill path
+    If Dir$(bakPath) <> "" Then Kill bakPath
+    Err.Clear
+    If Dir$(path) <> "" Then Name path As bakPath
+    If Err.Number <> 0 Then
+        ' Could not move it aside (e.g. locked): fall back to the old delete-then-save behavior.
+        Err.Clear
+        Kill path
+    End If
+    Err.Clear
+
+    doc.SaveAs path
+    errNum = Err.Number
+    errDesc = Err.Description
+    errSrc = Err.Source
+    Err.Clear
+
+    If errNum = 0 Then
+        If Dir$(bakPath) <> "" Then Kill bakPath
+    ElseIf Dir$(bakPath) <> "" And Dir$(path) = "" Then
+        Name bakPath As path
+    End If
     Err.Clear
     On Error GoTo 0
-    doc.SaveAs path
+
+    If errNum <> 0 Then Err.Raise errNum, errSrc, errDesc
 End Sub
 
 Private Function BuildSummary(ByVal frenteCount As Long, ByVal versoCount As Long, ByVal skippedDigits As Long, ByVal destFolder As String, ByVal stem As String) As String
