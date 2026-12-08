@@ -57,8 +57,7 @@ End Type
 
 Private mWarnings As Collection
 Private mStep As String
-Private mPhotoIndex As Object
-Private mPhotoKeyIx As Object
+Private mPhotoIndex As Object      ' normalized key -> index into mPhotos
 Private mPhotos() As PhotoRec
 Private mPhotoCount As Long
 Private mPhotosPlaced As Long
@@ -80,7 +79,6 @@ Public Sub GenerateShelfTags()
     Set mWarnings = New Collection
     mStep = "start"
     Set mPhotoIndex = Nothing
-    Set mPhotoKeyIx = Nothing
     mPhotoCount = 0
     mPhotosPlaced = 0
     mPhotosMissed = 0
@@ -105,6 +103,8 @@ Public Sub GenerateShelfTags()
     mStep = "index photos"
     If Trim$(PHOTO_FOLDER) <> "" Then Set mPhotoIndex = IndexPngFolder(PHOTO_FOLDER)
 
+    ' Optimization is deliberately OFF while drawing: Import -> ActiveShape and the
+    ' selection-based grouping are only known to work this way (see script-analysis.md 4.4).
     mStep = "optimization"
     optPrev = Application.Optimization
     optSaved = True
@@ -203,7 +203,6 @@ Private Function ReadProductsFromXlsx(ByVal xlsxPath As String) As Collection
     Dim colA As String
     Dim colB As String
     Dim colC As String
-    Dim bText As String
     Dim price As Double
     Dim dept As String
     Dim side As String
@@ -227,11 +226,10 @@ Private Function ReadProductsFromXlsx(ByVal xlsxPath As String) As Collection
         colA = NormalizeSpaces(rawA)
         colB = NormalizeSpaces(rawB)
         colC = NormalizeSpaces(UCase$(rawC))
-        bText = colB
 
-        If colA = "" And bText = "" And colC = "" Then
+        If colA = "" And colB = "" And colC = "" Then
             ' empty
-        ElseIf IsHeaderRow(colA, bText, colC) Then
+        ElseIf IsHeaderRow(colB, colC) Then
             ' skip
         ElseIf TryPrice(colB, price) And colA <> "" Then
             side = colC
@@ -248,9 +246,9 @@ Private Function ReadProductsFromXlsx(ByVal xlsxPath As String) As Collection
                 item.Add r, "Row"
                 list.Add item
             End If
-        ElseIf IsPromoRow(colA, bText) Then
+        ElseIf IsPromoRow(colA, colB) Then
             ' skip promo
-        ElseIf colA <> "" And bText = "" Then
+        ElseIf colA <> "" And colB = "" Then
             dept = UCase$(colA)
         End If
     Next rowNode
@@ -511,7 +509,7 @@ Private Function CellColumn(ByVal ref As String) As String
     Next i
 End Function
 
-Private Function IsHeaderRow(ByVal colA As String, ByVal bText As String, ByVal colC As String) As Boolean
+Private Function IsHeaderRow(ByVal bText As String, ByVal colC As String) As Boolean
     Dim uB As String
     uB = UCase$(bText)
     If InStr(1, uB, "PRECO", vbTextCompare) > 0 Then IsHeaderRow = True
@@ -618,13 +616,7 @@ Private Function FillDocument(destDoc As Document, products As Collection, ByVal
                 rowMaxH = 0
             End If
             If rowTop - sepH < MARGIN_IN Then
-                AddLetterPage destDoc
-                destDoc.Activate
-                pageH = destDoc.ActivePage.SizeHeight
-                pageW = destDoc.ActivePage.SizeWidth
-                rowTop = pageH - MARGIN_IN
-                x = MARGIN_IN
-                rowMaxH = 0
+                StartNewPage destDoc, pageW, pageH, x, rowTop, rowMaxH
             End If
             PlaceSeparator destDoc, currentDept, MARGIN_IN, rowTop
             rowTop = rowTop - sepH - SEP_GAP_IN
@@ -658,13 +650,7 @@ Private Function FillDocument(destDoc As Document, products As Collection, ByVal
             rowMaxH = 0
         End If
         If rowTop - blockH < MARGIN_IN Then
-            AddLetterPage destDoc
-            destDoc.Activate
-            pageH = destDoc.ActivePage.SizeHeight
-            pageW = destDoc.ActivePage.SizeWidth
-            rowTop = pageH - MARGIN_IN
-            x = MARGIN_IN
-            rowMaxH = 0
+            StartNewPage destDoc, pageW, pageH, x, rowTop, rowMaxH
         End If
 
         tagX = x + (blockW - tagW) / 2#
@@ -708,31 +694,46 @@ Private Function BarWidthIn(ByVal digits As Long) As Double
     End Select
 End Function
 
+' Left edge of the tag envelope relative to the bar's left edge (<= 0 when the
+' description block is wider than the bar). Shared by layout and drawing.
+Private Function TagEnvelopeLeftIn(ByVal barW As Double) As Double
+    Dim descLeft As Double
+    descLeft = (barW - DESC_W_IN) / 2#
+    If descLeft > 0 Then descLeft = 0
+    TagEnvelopeLeftIn = descLeft
+End Function
+
 Private Function TagOuterWidthIn(ByVal digits As Long) As Double
     Dim barW As Double
     Dim descLeft As Double
-    Dim tagLeft As Double
     Dim tagRight As Double
 
     barW = BarWidthIn(digits)
     descLeft = (barW - DESC_W_IN) / 2#
-    tagLeft = descLeft
-    If tagLeft > 0 Then tagLeft = 0
     tagRight = barW
     If descLeft + DESC_W_IN > tagRight Then tagRight = descLeft + DESC_W_IN
-    TagOuterWidthIn = tagRight - tagLeft
+    TagOuterWidthIn = tagRight - TagEnvelopeLeftIn(barW)
 End Function
+
+Private Sub StartNewPage(destDoc As Document, ByRef pageW As Double, ByRef pageH As Double, _
+                         ByRef x As Double, ByRef rowTop As Double, ByRef rowMaxH As Double)
+    AddLetterPage destDoc
+    destDoc.Activate
+    pageH = destDoc.ActivePage.SizeHeight
+    pageW = destDoc.ActivePage.SizeWidth
+    rowTop = pageH - MARGIN_IN
+    x = MARGIN_IN
+    rowMaxH = 0
+End Sub
 
 Private Function IndexPngFolder(ByVal folder As String) As Object
     Dim dict As Object
-    Dim keyIx As Object
     Dim pattern As String
     Dim fn As String
     Dim key As String
     Dim tokenBlob As String
     Dim sizeBlob As String
     Dim fullPath As String
-    Dim existingPath As String
     Dim ix As Long
     Dim newIsJunk As Boolean
     Dim oldIsJunk As Boolean
@@ -740,7 +741,6 @@ Private Function IndexPngFolder(ByVal folder As String) As Object
     Dim oldStamp As Double
 
     mPhotoCount = 0
-    Set mPhotoKeyIx = Nothing
 
     folder = Trim$(folder)
     If folder = "" Then Exit Function
@@ -754,8 +754,7 @@ Private Function IndexPngFolder(ByVal folder As String) As Object
 
     On Error Resume Next
     Set dict = CreateObject("Scripting.Dictionary")
-    Set keyIx = CreateObject("Scripting.Dictionary")
-    If Err.Number <> 0 Or dict Is Nothing Or keyIx Is Nothing Then
+    If Err.Number <> 0 Or dict Is Nothing Then
         Err.Clear
         On Error GoTo 0
         AddWarning "Could not create photo index (Scripting.Dictionary)."
@@ -784,14 +783,12 @@ Private Function IndexPngFolder(ByVal folder As String) As Object
             newIsJunk = PhotoNameIsJunk(fn)
             newStamp = PhotoFileStamp(fullPath)
             If dict.Exists(key) Then
-                existingPath = CStr(dict(key))
-                oldIsJunk = PhotoNameIsJunk(FileNameOnly(existingPath))
-                ix = CLng(keyIx(key))
+                ix = CLng(dict(key))
+                oldIsJunk = PhotoNameIsJunk(mPhotos(ix).FileName)
                 oldStamp = mPhotos(ix).FileStamp
                 If newIsJunk And Not oldIsJunk Then
                     ' Keep the clean file already indexed for this key.
                 ElseIf (Not newIsJunk And oldIsJunk) Or (newIsJunk = oldIsJunk And newStamp > oldStamp) Then
-                    dict(key) = fullPath
                     AssignPhotoRec mPhotos(ix), fullPath, fn, key, tokenBlob, sizeBlob, newStamp
                     If Not newIsJunk And Not oldIsJunk Then
                         AddWarning "Duplicate PNG after normalize: " & fn
@@ -800,19 +797,17 @@ Private Function IndexPngFolder(ByVal folder As String) As Object
                     AddWarning "Duplicate PNG after normalize: " & fn
                 End If
             Else
-                dict.Add key, fullPath
                 mPhotoCount = mPhotoCount + 1
                 If mPhotoCount > UBound(mPhotos) Then
                     ReDim Preserve mPhotos(1 To mPhotoCount + 255)
                 End If
                 AssignPhotoRec mPhotos(mPhotoCount), fullPath, fn, key, tokenBlob, sizeBlob, newStamp
-                keyIx.Add key, mPhotoCount
+                dict.Add key, mPhotoCount
             End If
         End If
         fn = Dir$
     Loop
 
-    Set mPhotoKeyIx = keyIx
     Set IndexPngFolder = dict
 End Function
 
@@ -869,7 +864,7 @@ Private Function LookupOneProduct(ByVal cleanedName As String, Optional ByVal mi
     BuildMatchData cleanedName, False, key, tokenBlob, sizeBlob
     If key = "" Then Exit Function
     If mPhotoIndex.Exists(key) Then
-        LookupOneProduct = CStr(mPhotoIndex(key))
+        LookupOneProduct = mPhotos(CLng(mPhotoIndex(key))).Path
         Exit Function
     End If
     If CountRequiredExcelTokens(tokenBlob) < minRequired Then Exit Function
@@ -1030,112 +1025,57 @@ Private Function StripControlAndBom(ByVal s As String) As String
     StripControlAndBom = acc
 End Function
 
+' Strip a leading campaign date such as "16-1", "24-7-2026" (optionally followed by
+' spaces / "-") from a photo stem. Returns s unchanged when there is no such prefix.
 Private Function StripLeadingDatePrefix(ByVal s As String) As String
     Dim i As Long
-    Dim j As Long
-    Dim d1 As Long
-    Dim d2 As Long
-    Dim y As Long
-    Dim ch As String
-    Dim rest As String
+    Dim n As Long
 
     s = Trim$(s)
     If s = "" Then Exit Function
-    i = 1
-    d1 = 0
-    Do While i <= Len(s)
-        ch = Mid$(s, i, 1)
-        If ch < "0" Or ch > "9" Then Exit Do
-        d1 = d1 + 1
-        i = i + 1
-    Loop
-    If d1 < 1 Or d1 > 2 Then
-        StripLeadingDatePrefix = s
-        Exit Function
-    End If
-    If i > Len(s) Then
-        StripLeadingDatePrefix = s
-        Exit Function
-    End If
-    If Mid$(s, i, 1) <> "-" Then
-        StripLeadingDatePrefix = s
-        Exit Function
-    End If
+    StripLeadingDatePrefix = s
+
+    ' Day: 1-2 digits followed by "-".
+    n = DigitRun(s, 1)
+    If n < 1 Or n > 2 Then Exit Function
+    i = 1 + n
+    If Mid$(s, i, 1) <> "-" Then Exit Function
     i = i + 1
-    d2 = 0
-    Do While i <= Len(s)
-        ch = Mid$(s, i, 1)
-        If ch < "0" Or ch > "9" Then Exit Do
-        d2 = d2 + 1
-        i = i + 1
-    Loop
-    If d2 < 1 Or d2 > 2 Then
-        StripLeadingDatePrefix = s
-        Exit Function
+
+    ' Month: 1-2 digits.
+    n = DigitRun(s, i)
+    If n < 1 Or n > 2 Then Exit Function
+    i = i + n
+
+    ' Optional "-yyyy".
+    If Mid$(s, i, 1) = "-" Then
+        If DigitRun(s, i + 1) = 4 Then i = i + 5
     End If
-    If i <= Len(s) Then
-        If Mid$(s, i, 1) = "-" Then
-            j = i + 1
-            y = 0
-            Do While j <= Len(s)
-                ch = Mid$(s, j, 1)
-                If ch < "0" Or ch > "9" Then Exit Do
-                y = y + 1
-                j = j + 1
-            Loop
-            If y = 4 Then i = j
-        End If
-    End If
-    Do While i <= Len(s)
-        If Mid$(s, i, 1) <> " " Then Exit Do
-        i = i + 1
-    Loop
-    If i <= Len(s) Then
-        If Mid$(s, i, 1) = "-" Then i = i + 1
-    End If
-    Do While i <= Len(s)
-        If Mid$(s, i, 1) <> " " Then Exit Do
-        i = i + 1
-    Loop
-    If i > Len(s) Then
-        StripLeadingDatePrefix = s
-        Exit Function
-    End If
-    rest = Mid$(s, i)
-    If rest = "" Then
-        StripLeadingDatePrefix = s
-    Else
-        StripLeadingDatePrefix = rest
-    End If
+
+    ' Optional spaces, one "-", spaces.
+    i = SkipSpaces(s, i)
+    If Mid$(s, i, 1) = "-" Then i = i + 1
+    i = SkipSpaces(s, i)
+
+    If i <= Len(s) Then StripLeadingDatePrefix = Mid$(s, i)
 End Function
 
 Private Function StripPhotoJunk(ByVal s As String) As String
     Dim p As Long
-    Dim i As Long
     Dim inner As String
-    Dim allDigits As Boolean
-    Dim ch As String
 
     s = Trim$(s)
     s = Replace(s, "removebg-preview", " ")
     s = Replace(s, "removebg", " ")
     s = Replace(s, "preview", " ")
+    ' Drop trailing "(1)", "(2)"... copy markers.
     Do
         s = Trim$(s)
         If Right$(s, 1) <> ")" Then Exit Do
         p = InStrRev(s, "(")
         If p <= 0 Then Exit Do
         inner = Mid$(s, p + 1, Len(s) - p - 1)
-        If inner = "" Then Exit Do
-        allDigits = True
-        For i = 1 To Len(inner)
-            ch = Mid$(inner, i, 1)
-            If ch < "0" Or ch > "9" Then
-                allDigits = False
-                Exit For
-            End If
-        Next i
-        If Not allDigits Then Exit Do
+        If Not IsAllDigits(inner) Then Exit Do
         s = Trim$(Left$(s, p - 1))
     Loop
     StripPhotoJunk = NormalizeSpaces(s)
@@ -1209,16 +1149,13 @@ Private Function FoldUnitsKey(ByVal s As String, ByRef tokenBlob As String, ByRe
 End Function
 
 Private Function FoldUnitToken(ByVal tok As String) As String
-    Dim i As Long
-    Dim ch As String
-    Dim numPart As String
-    Dim unitPart As String
+    Dim n As Long
     Dim unitCode As String
 
-    If tok = "gr" Or tok = "g" Or tok = "gramas" Or tok = "grama" Then Exit Function
-    If tok = "lt" Or tok = "l" Or tok = "litro" Or tok = "litros" Then Exit Function
-    If tok = "ml" Then Exit Function
-    If tok = "kg" Or tok = "kgs" Or tok = "quilo" Or tok = "quilos" Then
+    ' Bare unit words: g / l / ml are dropped, kg (and "quilo") is kept as "kg".
+    unitCode = CanonicalUnit(tok)
+    If unitCode = "g" Or unitCode = "l" Or unitCode = "ml" Then Exit Function
+    If unitCode = "kg" Or tok = "quilo" Or tok = "quilos" Then
         FoldUnitToken = "kg"
         Exit Function
     End If
@@ -1227,27 +1164,17 @@ Private Function FoldUnitToken(ByVal tok As String) As String
         Exit Function
     End If
 
-    i = 1
-    Do While i <= Len(tok)
-        ch = Mid$(tok, i, 1)
-        If ch < "0" Or ch > "9" Then Exit Do
-        numPart = numPart & ch
-        i = i + 1
-    Loop
-    If numPart = "" Then
+    ' "500gr" -> "500g"; plain numbers and unknown suffixes stay as they are.
+    n = DigitRun(tok, 1)
+    If n = 0 Or n = Len(tok) Then
         FoldUnitToken = tok
         Exit Function
     End If
-    unitPart = Mid$(tok, i)
-    If unitPart = "" Then
-        FoldUnitToken = numPart
-        Exit Function
-    End If
-    unitCode = CanonicalUnit(unitPart)
+    unitCode = CanonicalUnit(Mid$(tok, n + 1))
     If unitCode = "" Then
         FoldUnitToken = tok
     Else
-        FoldUnitToken = numPart & unitCode
+        FoldUnitToken = Left$(tok, n) & unitCode
     End If
 End Function
 
@@ -1268,44 +1195,43 @@ Private Function IsUnitWord(ByVal tok As String) As Boolean
     IsUnitWord = (CanonicalUnit(tok) <> "")
 End Function
 
-Private Function IsAllDigits(ByVal s As String) As Boolean
-    Dim i As Long
+' Number of consecutive ASCII digits in s starting at position i (0 when i is past the end).
+Private Function DigitRun(ByVal s As String, ByVal i As Long) As Long
     Dim ch As String
-    If s = "" Then Exit Function
-    For i = 1 To Len(s)
+    Do While i <= Len(s)
         ch = Mid$(s, i, 1)
-        If ch < "0" Or ch > "9" Then Exit Function
-    Next i
-    IsAllDigits = True
-End Function
-
-Private Function IsSizeToken(ByVal tok As String) As Boolean
-    Dim i As Long
-    Dim ch As String
-    Dim unitPart As String
-    If tok = "" Then Exit Function
-    i = 1
-    Do While i <= Len(tok)
-        ch = Mid$(tok, i, 1)
         If ch < "0" Or ch > "9" Then Exit Do
+        DigitRun = DigitRun + 1
         i = i + 1
     Loop
-    If i = 1 Then Exit Function
-    If i > Len(tok) Then Exit Function
-    unitPart = Mid$(tok, i)
+End Function
+
+' First position at or after i that is not a space (Len(s) + 1 when none).
+Private Function SkipSpaces(ByVal s As String, ByVal i As Long) As Long
+    Do While i <= Len(s)
+        If Mid$(s, i, 1) <> " " Then Exit Do
+        i = i + 1
+    Loop
+    SkipSpaces = i
+End Function
+
+Private Function IsAllDigits(ByVal s As String) As Boolean
+    If s = "" Then Exit Function
+    IsAllDigits = (DigitRun(s, 1) = Len(s))
+End Function
+
+' "500g", "2kg", "1l", "350ml" (already folded by FoldUnitToken).
+Private Function IsSizeToken(ByVal tok As String) As Boolean
+    Dim n As Long
+    Dim unitPart As String
+    n = DigitRun(tok, 1)
+    If n = 0 Or n = Len(tok) Then Exit Function
+    unitPart = Mid$(tok, n + 1)
     IsSizeToken = (unitPart = "g" Or unitPart = "kg" Or unitPart = "l" Or unitPart = "ml")
 End Function
 
 Private Function SizeNumberOf(ByVal tok As String) As String
-    Dim i As Long
-    Dim ch As String
-    Dim acc As String
-    For i = 1 To Len(tok)
-        ch = Mid$(tok, i, 1)
-        If ch < "0" Or ch > "9" Then Exit For
-        acc = acc & ch
-    Next i
-    SizeNumberOf = acc
+    SizeNumberOf = Left$(tok, DigitRun(tok, 1))
 End Function
 
 ' Split an Excel token blob into padded (" tok ") required and optional tokens, keeping order and duplicates.
@@ -1644,9 +1570,7 @@ Private Function DrawShelfTag(destDoc As Document, ByVal x As Double, ByVal y As
     Set parts = New Collection
 
     barW = BarWidthIn(Len(intText))
-    descLeft = (barW - DESC_W_IN) / 2#
-    envLeft = descLeft
-    If envLeft > 0 Then envLeft = 0
+    envLeft = TagEnvelopeLeftIn(barW)
     barLeft = x - envLeft
     descLeft = barLeft + (barW - DESC_W_IN) / 2#
     descCenter = barLeft + barW / 2#

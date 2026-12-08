@@ -179,7 +179,7 @@ Listed so they are not mixed into a "no behavior change" refactor:
 1. ✅ **Done — §2 dead code + §6 stale references** — zero risk, immediate clarity. (Also corrected the `TAG_H_IN` / `BAR_H_IN` mm comments.)
 2. ✅ **Done — §5.1 unzip race, §5.2, §5.3** — prevents intermittent failures. Validated in CorelDRAW (same output as before).
 3. ✅ **Done — §4.1 + §4.2 + §4.3** — largest speed gain, pure VBA, easy to diff. `LookupByContainment` classifies Excel tokens once (`SplitExcelTokens`); each `PhotoRec` stores its significant tokens (`SigBlob`) at index time; shared strings are a `String()` array; `ReadRowABC` reads A/B/C in one pass. Validated in CorelDRAW (same output as before).
-4. **§3 duplication** — smaller, more readable code.
+4. ✅ **Done — §3 duplication** — smaller, more readable code. `StartNewPage`, `TagEnvelopeLeftIn`, `DigitRun` / `SkipSpaces` (date prefix, junk suffix, unit tokens), unit words via `CanonicalUnit`, one photo dictionary (key → `mPhotos` index), `IsHeaderRow` without `colA`, no `bText`, comment on why Optimization stays off. §3.5 was already covered by `CellValue` in step 3. §3.7 (`GetBoundingBox`) skipped: it changes which CorelDRAW API reads the bounds, so it belongs with step 5. Old vs new `StripLeadingDatePrefix` / `FoldUnitToken` compared in Python on all ~10k photo stems: identical for lowercase input (the only input they receive). Validated in CorelDRAW (same output as before).
 5. **§4.4 / §4.5 Optimization and ShapeRange** — measure in CorelDRAW, keep only if output is identical.
 
 After each step: re-import `GenerateShelfTags.bas` into the GMS, run on `example.xlsx`, and compare counts, warnings, and the two `.cdr` files with the previous run.
